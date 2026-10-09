@@ -40,17 +40,17 @@ export function Header() {
 
   return (
     <header className="sticky top-0 z-40 border-b border-[#5c39271a] bg-[#fff8ed]/95 backdrop-blur transition-all">
-      <div className="mx-auto flex max-w-6xl items-center justify-between px-3.5 sm:px-5 py-3 sm:py-4">
+      <div className="mx-auto flex max-w-6xl items-center justify-between px-3 sm:px-5 py-2 sm:py-3.5">
         {/* Left: Tactile Oval Collection Button with 3 waving ocean lines + Candlemate Logo */}
-        <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
           <button
             type="button"
             onClick={handleOpenCollections}
-            className="group flex items-center justify-center rounded-full bg-[#fceddc] hover:bg-[#f7dfc8] active:bg-[#ecd0b4] border-[1.5px] border-[#8a5d43]/40 hover:border-clay text-ink px-3.5 py-2 sm:px-4 sm:py-2.5 shadow-[0_1.5px_4px_rgba(45,27,22,0.12)] hover:shadow-[0_2px_8px_rgba(174,99,62,0.22)] active:scale-92 transition-all duration-200 cursor-pointer select-none touch-manipulation shrink-0"
+            className="group flex items-center justify-center rounded-full bg-[#fceddc] hover:bg-[#f7dfc8] active:bg-[#ecd0b4] border-[1.5px] border-[#8a5d43]/40 hover:border-clay text-ink px-2.5 py-1.5 sm:px-3.5 sm:py-2 shadow-[0_1.5px_4px_rgba(45,27,22,0.12)] hover:shadow-[0_2px_8px_rgba(174,99,62,0.22)] active:scale-92 transition-all duration-200 cursor-pointer select-none touch-manipulation shrink-0"
             title="Browse Collections"
             aria-label="Browse Collections"
           >
-            <div className="relative w-[26px] h-[19px] sm:w-[28px] sm:h-[21px] flex items-center justify-center overflow-hidden">
+            <div className="relative w-[20px] h-[15px] sm:w-[26px] sm:h-[19px] flex items-center justify-center overflow-hidden">
               <svg
                 viewBox="0 0 26 22"
                 className="w-full h-full overflow-hidden text-ink group-hover:text-clay transition-colors duration-300"
@@ -80,12 +80,12 @@ export function Header() {
             <img
               src="/logo-wordmark.png"
               alt="Candlemate"
-              className="h-5 sm:h-6 max-h-7 w-auto object-contain transition-opacity duration-300 group-hover:opacity-90"
+              className="h-[18px] xs:h-5 sm:h-6 max-h-7 w-auto object-contain transition-opacity duration-300 group-hover:opacity-90"
             />
           </Link>
         </div>
 
-        <nav className="flex items-center gap-2 sm:gap-6 text-sm shrink-0">
+        <nav className="flex items-center gap-1.5 sm:gap-4 md:gap-6 text-sm shrink-0">
           <a href="/#shop" className="hidden md:block hover:text-clay transition font-medium">
             Shop candles
           </a>
@@ -93,12 +93,12 @@ export function Header() {
           {/* Track order: Compact clickable pill with icon + "Track" visible clearly on mobile */}
           <Link
             href="/track"
-            className="flex items-center justify-center gap-1 sm:gap-1.5 rounded-full border border-[#8a614830] bg-[#fffaf3] sm:bg-transparent px-2.5 py-1.5 sm:px-3 sm:py-1.5 hover:bg-[#8a614815] text-ink/90 hover:text-clay transition text-[11px] sm:text-sm shrink-0 shadow-2xs sm:shadow-none active:scale-95"
+            className="flex items-center justify-center gap-1 sm:gap-1.5 rounded-full border border-[#8a614830] bg-[#fffaf3] sm:bg-transparent px-2 py-1 sm:px-3 sm:py-1.5 hover:bg-[#8a614815] text-ink/90 hover:text-clay transition text-[11px] sm:text-xs md:text-sm shrink-0 shadow-2xs sm:shadow-none active:scale-95"
             title="Track your order status"
             aria-label="Track order"
           >
             <svg
-              className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-clay shrink-0"
+              className="h-3 w-3 sm:h-3.5 sm:w-3.5 md:h-4 md:w-4 text-clay shrink-0"
               fill="none"
               stroke="currentColor"
               viewBox="0 0 24 24"
@@ -117,7 +117,7 @@ export function Header() {
           <div className="relative">
             <Link
               href="/cart"
-              className={`relative flex items-center gap-2 rounded-full px-4 py-2 font-medium transition-all duration-300 shadow-xs ${
+              className={`relative flex items-center gap-1 sm:gap-1.5 md:gap-2 rounded-full px-2.5 py-1 sm:px-3.5 sm:py-1.5 md:px-4 md:py-2 text-xs sm:text-sm font-medium transition-all duration-300 shadow-xs ${
                 isVibrating
                   ? "animate-bag-vibrate bg-[#a66a46] text-white ring-4 ring-[#a66a46]/50 scale-105 shadow-lg shadow-[#a66a46]/30"
                   : count > 0
@@ -135,7 +135,7 @@ export function Header() {
                 strokeWidth="2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
-                className={`h-4 w-4 transition-transform ${isVibrating ? "scale-110" : ""}`}
+                className={`h-3.5 w-3.5 sm:h-4 sm:w-4 transition-transform ${isVibrating ? "scale-110" : ""}`}
               >
                 <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" />
                 <path d="M3 6h18" />
@@ -146,7 +146,7 @@ export function Header() {
 
               {count > 0 && (
                 <span
-                  className={`flex h-5 min-w-[20px] items-center justify-center rounded-full px-1.5 text-xs font-bold transition-all ${
+                  className={`flex h-4 min-w-[16px] sm:h-5 sm:min-w-[20px] items-center justify-center rounded-full px-1 sm:px-1.5 text-[10px] sm:text-xs font-bold transition-all ${
                     isVibrating ? "bg-white text-[#a66a46] scale-110" : "bg-[#dfb15b] text-ink"
                   }`}
                 >
