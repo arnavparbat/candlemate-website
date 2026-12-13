@@ -1,13 +1,14 @@
+import { NextResponse } from "next/server";
+import { revalidatePath } from "next/cache";
+import { requireAdmin } from "@/lib/auth";
 import { getStore, saveStore } from "@/lib/store";
 import {
-  isSupabaseConfigured,
+  isSupabaseAdminConfigured,
   fetchCategoriesFromSupabase,
   saveCategoriesToSupabase,
   fetchProductsFromSupabase,
   saveProductsToSupabase,
-} from "@/lib/supabase";
-import { NextResponse } from "next/server";
-import { revalidatePath } from "next/cache";
+} from "@/lib/supabase-admin";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
@@ -27,11 +28,10 @@ export async function GET() {
       ? [...db.categories]
       : [...DEFAULT_CATEGORIES];
 
-  if (isSupabaseConfigured()) {
+  if (isSupabaseAdminConfigured()) {
     try {
       const cloudCats = await fetchCategoriesFromSupabase();
       if (cloudCats && Array.isArray(cloudCats)) {
-        // Cloud categories in Supabase is the true source of truth
         categories = cloudCats;
       }
     } catch (err: any) {
@@ -39,7 +39,6 @@ export async function GET() {
     }
   }
 
-  // Deduplicate while preserving order
   const seen = new Set<string>();
   const uniqueCategories: string[] = [];
   categories.forEach((cat) => {
@@ -59,15 +58,15 @@ export async function GET() {
 }
 
 export async function POST(req: Request) {
+  const authError = await requireAdmin(req);
+  if (authError) return authError;
+
   try {
     const body = await req.json();
-    const name = body?.name ? String(body.name).trim() : "";
+    const name = body?.name ? String(body.name).trim().slice(0, 60) : "";
 
     if (!name) {
-      return NextResponse.json(
-        { error: "Category name is required" },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "Category name is required" }, { status: 400 });
     }
 
     const db = getStore();
@@ -76,7 +75,7 @@ export async function POST(req: Request) {
         ? [...db.categories]
         : [...DEFAULT_CATEGORIES];
 
-    if (isSupabaseConfigured()) {
+    if (isSupabaseAdminConfigured()) {
       try {
         const cloudCats = await fetchCategoriesFromSupabase();
         if (cloudCats && Array.isArray(cloudCats)) {
@@ -92,7 +91,7 @@ export async function POST(req: Request) {
     db.categories = currentCats;
     saveStore(db);
 
-    if (isSupabaseConfigured()) {
+    if (isSupabaseAdminConfigured()) {
       await saveCategoriesToSupabase(currentCats);
     }
 
@@ -106,24 +105,21 @@ export async function POST(req: Request) {
       { status: 201 }
     );
   } catch (err: any) {
-    console.error("[API Categories POST Error]", err);
-    return NextResponse.json(
-      { error: err.message || "Failed to add category" },
-      { status: 500 }
-    );
+    console.error("[API Categories POST Error]", err?.message || err);
+    return NextResponse.json({ error: "Failed to add category" }, { status: 500 });
   }
 }
 
 export async function DELETE(req: Request) {
+  const authError = await requireAdmin(req);
+  if (authError) return authError;
+
   try {
     const body = await req.json();
     const name = body?.name ? String(body.name).trim() : "";
 
     if (!name) {
-      return NextResponse.json(
-        { error: "Category name is required" },
-        { status: 400 }
-      );
+      return NextResponse.json({ error: "Category name is required" }, { status: 400 });
     }
 
     const db = getStore();
@@ -134,7 +130,7 @@ export async function DELETE(req: Request) {
 
     let currentProducts = Array.isArray(db.products) ? [...db.products] : [];
 
-    if (isSupabaseConfigured()) {
+    if (isSupabaseAdminConfigured()) {
       try {
         const [cloudCats, cloudProds] = await Promise.all([
           fetchCategoriesFromSupabase(),
@@ -151,20 +147,14 @@ export async function DELETE(req: Request) {
       }
     }
 
-    // Filter out the deleted category (case-insensitive) safely
     const nameLower = name.toLowerCase();
     currentCats = currentCats
       .filter((c): c is string => typeof c === "string" && Boolean(c.trim()))
       .filter((c) => c.trim().toLowerCase() !== nameLower);
 
-    // Also unassign this category from any products that currently have it
     let prodsChanged = false;
     currentProducts = currentProducts.map((p) => {
-      if (
-        p &&
-        typeof p.category === "string" &&
-        p.category.trim().toLowerCase() === nameLower
-      ) {
+      if (p && typeof p.category === "string" && p.category.trim().toLowerCase() === nameLower) {
         prodsChanged = true;
         return { ...p, category: "" };
       }
@@ -177,7 +167,7 @@ export async function DELETE(req: Request) {
     }
     saveStore(db);
 
-    if (isSupabaseConfigured()) {
+    if (isSupabaseAdminConfigured()) {
       try {
         const promises: Promise<any>[] = [saveCategoriesToSupabase(currentCats)];
         if (prodsChanged) {
@@ -200,10 +190,7 @@ export async function DELETE(req: Request) {
       products: currentProducts,
     });
   } catch (err: any) {
-    console.error("[API Categories DELETE Error]", err);
-    return NextResponse.json(
-      { error: err.message || "Failed to delete category" },
-      { status: 500 }
-    );
+    console.error("[API Categories DELETE Error]", err?.message || err);
+    return NextResponse.json({ error: "Failed to delete category" }, { status: 500 });
   }
 }

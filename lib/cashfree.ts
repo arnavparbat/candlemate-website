@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { timingSafeEqualStrings } from "./security";
 
 export interface CashfreeConfig {
   env: "PRODUCTION" | "SANDBOX";
@@ -90,10 +91,12 @@ export async function createCashfreeOrder(
     );
   }
 
-  // Clean phone number: remove non-digits, take last 10 digits
   const rawDigits = params.customer.phone.replace(/[^0-9]/g, "");
   const cleanPhone = rawDigits.length >= 10 ? rawDigits.slice(-10) : "9999999999";
-  const customerId = `CUST_${cleanPhone}_${Math.random().toString(36).slice(2, 6)}`;
+  const randSuffix = Array.from(crypto.getRandomValues(new Uint8Array(3)), (b) =>
+    b.toString(16).padStart(2, "0")
+  ).join("");
+  const customerId = `CUST_${cleanPhone}_${randSuffix}`;
   const cleanName = params.customer.name.trim().slice(0, 50) || "Candlemate Customer";
   const cleanEmail =
     params.customer.email?.trim() || `${cleanPhone}@candlemate.customer`;
@@ -148,6 +151,9 @@ export async function createCashfreeOrder(
  */
 export async function getCashfreeOrder(orderId: string): Promise<CashfreeOrderResponse> {
   const config = getCashfreeConfig();
+  if (!config.appId || !config.secretKey) {
+    throw new Error("Cashfree credentials missing.");
+  }
 
   const url = `${config.hostUrl}/orders/${encodeURIComponent(orderId)}`;
   const res = await fetch(url, {
@@ -179,6 +185,9 @@ export async function getCashfreeOrderPayments(
   orderId: string
 ): Promise<CashfreePaymentRecord[]> {
   const config = getCashfreeConfig();
+  if (!config.appId || !config.secretKey) {
+    return [];
+  }
 
   const url = `${config.hostUrl}/orders/${encodeURIComponent(orderId)}/payments`;
   const res = await fetch(url, {
@@ -201,7 +210,7 @@ export async function getCashfreeOrderPayments(
 }
 
 /**
- * Verifies Cashfree Webhook HMAC-SHA256 signature
+ * Verifies Cashfree Webhook HMAC-SHA256 signature and timestamp freshness (5-minute window).
  * Signature formula: base64(hmac_sha256(timestamp + rawBody, secretKey))
  */
 export function verifyCashfreeWebhookSignature(
@@ -211,12 +220,23 @@ export function verifyCashfreeWebhookSignature(
   secretKey: string
 ): boolean {
   try {
+    if (!signature || !timestamp || !secretKey) return false;
+
+    // Validate webhook timestamp freshness (supports ms or seconds)
+    const numericTs = Number(timestamp);
+    if (!Number.isFinite(numericTs) || numericTs <= 0) return false;
+    const tsMs = numericTs > 1e12 ? numericTs : numericTs * 1000;
+    if (Math.abs(Date.now() - tsMs) > 5 * 60 * 1000) {
+      return false;
+    }
+
     const data = `${timestamp}${rawBody}`;
     const generatedSignature = crypto
       .createHmac("sha256", secretKey)
       .update(data)
       .digest("base64");
-    return generatedSignature === signature;
+
+    return timingSafeEqualStrings(generatedSignature, signature);
   } catch (err) {
     console.error("[Cashfree Signature Verification Error]", err);
     return false;

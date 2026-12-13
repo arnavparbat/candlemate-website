@@ -1,13 +1,36 @@
-import { getStore } from "@/lib/store";
-import { isSupabaseConfigured, fetchOrdersFromSupabase } from "@/lib/supabase";
 import { NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/auth";
+import { getStore } from "@/lib/store";
+import {
+  isSupabaseAdminConfigured,
+  fetchOrdersFromSupabase,
+  resolveAdminScreenshotUrl,
+} from "@/lib/supabase-admin";
 
-export async function GET() {
-  if (isSupabaseConfigured()) {
+export const dynamic = "force-dynamic";
+
+export async function GET(req: Request) {
+  const authError = await requireAdmin(req);
+  if (authError) return authError;
+
+  let orders = getStore().orders;
+  if (isSupabaseAdminConfigured()) {
     const supabaseOrders = await fetchOrdersFromSupabase();
     if (supabaseOrders) {
-      return NextResponse.json(supabaseOrders);
+      orders = supabaseOrders;
     }
   }
-  return NextResponse.json(getStore().orders);
+
+  // Resolve private bucket screenshot paths to short-lived signed URLs for the admin UI
+  const resolved = await Promise.all(
+    orders.map(async (order) => {
+      if (order.screenshot && order.screenshot.startsWith("storage:")) {
+        const signed = await resolveAdminScreenshotUrl(order.screenshot, 180);
+        return { ...order, screenshot: signed };
+      }
+      return order;
+    })
+  );
+
+  return NextResponse.json(resolved);
 }

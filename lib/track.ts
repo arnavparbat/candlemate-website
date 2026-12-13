@@ -1,23 +1,28 @@
 import { getStore } from "./store";
-import { isSupabaseConfigured, fetchOrdersFromSupabase } from "./supabase";
+import { redactOrderForPublicTrack } from "./security";
+import {
+  isSupabaseAdminConfigured,
+  findOrdersForTrackingInSupabase,
+} from "./supabase-admin";
 import { Order } from "./types";
+
+export type PublicTrackedOrder = ReturnType<typeof redactOrderForPublicTrack>;
 
 export type TrackResult = {
   type: "phone" | "order_id";
   query: string;
   phoneLast10?: string;
   orderId?: string;
-  orders: Order[];
+  orders: Array<Order | PublicTrackedOrder>;
 };
 
 /**
- * Searches orders by either Order ID (exact match) or Customer Phone Number (last 10 digits match).
- * - If Phone Number: returns full order history for that phone number.
- * - If Order ID: returns only the single specified order.
+ * Searches orders by either Order ID or Customer Phone Number using targeted queries.
+ * Redacts sensitive customer PII on unauthenticated public lookups.
  */
-export async function trackOrders(query: string): Promise<TrackResult> {
+export async function trackOrders(query: string, includeFullPii = false): Promise<TrackResult> {
   const trimmed = (query || "").trim();
-  if (!trimmed) {
+  if (!trimmed || trimmed.length > 64) {
     return {
       type: "order_id",
       query: "",
@@ -26,31 +31,39 @@ export async function trackOrders(query: string): Promise<TrackResult> {
   }
 
   const digitsOnly = trimmed.replace(/\D/g, "");
+  let matchedOrders: Order[] = [];
 
-  // 1. Gather all orders from Supabase (if configured) and local store
-  let allOrders: Order[] = [];
-  if (isSupabaseConfigured()) {
+  if (isSupabaseAdminConfigured()) {
     try {
-      const sbOrders = await fetchOrdersFromSupabase();
-      if (sbOrders && sbOrders.length) {
-        allOrders = sbOrders;
+      const sbResult = await findOrdersForTrackingInSupabase(trimmed);
+      if (sbResult && Array.isArray(sbResult.orders)) {
+        matchedOrders = sbResult.orders;
       }
     } catch (err) {
-      console.warn("Could not fetch orders from Supabase for tracking:", err);
+      console.warn("Could not query Supabase for tracking:", err);
     }
   }
 
-  // Fallback / merge with local store
+  // Merge/fallback with local store orders
   try {
     const store = getStore();
     if (store && Array.isArray(store.orders)) {
-      if (!allOrders.length) {
-        allOrders = [...store.orders];
-      } else {
-        const existingIds = new Set(allOrders.map((o) => o.id));
-        for (const o of store.orders) {
-          if (!existingIds.has(o.id)) {
-            allOrders.push(o);
+      const seen = new Set(matchedOrders.map((o) => o.id));
+      for (const order of store.orders) {
+        if (seen.has(order.id)) continue;
+        if (digitsOnly.length >= 10) {
+          const phoneLast10 = digitsOnly.slice(-10);
+          const p = (order.customer?.phone || "").replace(/\D/g, "");
+          if (p.endsWith(phoneLast10) || p.slice(-10) === phoneLast10) {
+            matchedOrders.push(order);
+            seen.add(order.id);
+          }
+        } else {
+          const cleanId = trimmed.toUpperCase();
+          const oId = (order.id || "").trim().toUpperCase();
+          if (oId === cleanId || oId === `CM-${cleanId}`) {
+            matchedOrders.push(order);
+            seen.add(order.id);
           }
         }
       }
@@ -59,41 +72,31 @@ export async function trackOrders(query: string): Promise<TrackResult> {
     console.warn("Could not load local store for tracking:", err);
   }
 
-  // Sort newest first
-  allOrders.sort((a, b) => {
+  matchedOrders.sort((a, b) => {
     const timeA = new Date(a.createdAt || 0).getTime();
     const timeB = new Date(b.createdAt || 0).getTime();
     return timeB - timeA;
   });
 
-  // 2. Phone Number Lookup: if 10 or more digits are provided
+  const formattedOrders = includeFullPii
+    ? matchedOrders
+    : matchedOrders.map(redactOrderForPublicTrack);
+
   if (digitsOnly.length >= 10) {
     const phoneLast10 = digitsOnly.slice(-10);
-    const matched = allOrders.filter((order) => {
-      const p = (order.customer?.phone || "").replace(/\D/g, "");
-      return p.endsWith(phoneLast10) || p.slice(-10) === phoneLast10;
-    });
-
     return {
       type: "phone",
       query: trimmed,
       phoneLast10,
-      orders: matched,
+      orders: formattedOrders,
     };
   }
 
-  // 3. Order ID Lookup: matches exact order ID (case-insensitive)
   const cleanId = trimmed.toUpperCase();
-  const matched = allOrders.filter((order) => {
-    const oId = (order.id || "").trim().toUpperCase();
-    return oId === cleanId || oId === `CM-${cleanId}`;
-  });
-
   return {
     type: "order_id",
     query: trimmed,
     orderId: cleanId,
-    // When queried by Order ID, return only the single specified order
-    orders: matched.slice(0, 1),
+    orders: formattedOrders.slice(0, 1),
   };
 }

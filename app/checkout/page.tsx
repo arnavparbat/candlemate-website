@@ -96,7 +96,7 @@ export default function Checkout() {
       const res = await fetch(`/api/payment/cashfree/verify?orderId=${encodeURIComponent(orderId)}`);
       const data = await res.json();
       if (data.verified) {
-        const orderData = data.order || {
+        const orderData = data.order || data.summary || {
           id: orderId,
           customer: form,
           items: items,
@@ -106,7 +106,7 @@ export default function Checkout() {
         };
         setPlacedOrder({
           id: orderData.id,
-          customer: orderData.customer,
+          customer: orderData.customer || form,
           items: orderData.items?.length ? orderData.items : items,
           total: Number(orderData.total) || total,
           paymentMethod: "Cashfree Gateway",

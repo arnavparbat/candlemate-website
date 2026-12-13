@@ -16,7 +16,10 @@
 !.dev.vars.example
 
 # Environment
+.env
 .env*.local
+.env.*
+!.env.example
 
 # Logs
 npm-debug.log*

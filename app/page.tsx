@@ -2,7 +2,11 @@ import { Header } from "@/components/header";
 import { ProductCollection } from "@/components/product-collection";
 import { HeroCandle } from "@/components/hero-candle";
 import { getStore } from "@/lib/store";
-import { isSupabaseConfigured, fetchProductsFromSupabase, fetchCategoriesFromSupabase } from "@/lib/supabase";
+import {
+  isSupabaseAdminConfigured,
+  fetchProductsFromSupabase,
+  fetchCategoriesFromSupabase,
+} from "@/lib/supabase-admin";
 import Link from "next/link";
 
 export const dynamic = "force-dynamic";
@@ -24,7 +28,7 @@ export default async function Home() {
       ? [...store.categories]
       : [...DEFAULT_CATEGORIES];
 
-  if (isSupabaseConfigured()) {
+  if (isSupabaseAdminConfigured()) {
     try {
       const [cloudProducts, cloudCategories] = await Promise.all([
         fetchProductsFromSupabase(),

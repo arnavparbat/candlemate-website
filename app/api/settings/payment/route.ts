@@ -1,16 +1,11 @@
-import { getStore } from "@/lib/store";
 import { NextResponse } from "next/server";
+import { getConfiguredUpiId } from "@/lib/settings";
 
 export const dynamic = "force-dynamic";
 export const revalidate = 0;
 
 export async function GET() {
-  const store = getStore();
-  const upiId =
-    process.env.NEXT_PUBLIC_UPI_ID ||
-    process.env.UPI_ID ||
-    store.settings?.upiId ||
-    "9552682389@ybl";
+  const upiId = await getConfiguredUpiId();
 
   return NextResponse.json(
     { upiId },

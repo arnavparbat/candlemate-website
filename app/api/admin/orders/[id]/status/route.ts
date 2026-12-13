@@ -1,35 +1,48 @@
-import { getStore, saveStore, getStoreAsync, saveStoreAsync } from "@/lib/store";
-import { isSupabaseConfigured, updateOrderStatusInSupabase } from "@/lib/supabase";
 import { NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/auth";
+import { getStore, saveStore } from "@/lib/store";
+import { isSupabaseAdminConfigured, updateOrderStatusInSupabase } from "@/lib/supabase-admin";
+import { notifyStudioStatusUpdated } from "@/lib/order-events";
 
 export const dynamic = "force-dynamic";
 
-const valid = ["Order Received", "Preparing", "Out for Delivery", "Delivered"];
+const valid = [
+  "Payment Pending",
+  "Order Received",
+  "Preparing",
+  "Out for Delivery",
+  "Delivered",
+  "Payment Failed",
+];
 
 export async function PATCH(
   req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
-  const { id } = await params;
-  const { status } = await req.json();
+  const authError = await requireAdmin(req);
+  if (authError) return authError;
 
-  if (!valid.includes(status)) {
+  const { id } = await params;
+  const body = await req.json().catch(() => ({}));
+  const status = body?.status;
+
+  if (typeof status !== "string" || !valid.includes(status)) {
     return NextResponse.json({ error: "Invalid status" }, { status: 400 });
   }
 
-  // 1. Update in Supabase if configured
-  if (isSupabaseConfigured()) {
+  if (isSupabaseAdminConfigured()) {
     await updateOrderStatusInSupabase(id, status);
   }
 
-  // 2. Fallback to local store
   const db = getStore();
   const order = db.orders.find((o) => o.id === id);
   if (order) {
-    order.status = status;
+    order.status = status as any;
     saveStore(db);
+    notifyStudioStatusUpdated(id, status);
     return NextResponse.json(order);
   }
 
+  notifyStudioStatusUpdated(id, status);
   return NextResponse.json({ id, status });
 }

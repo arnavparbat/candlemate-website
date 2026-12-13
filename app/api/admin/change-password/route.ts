@@ -1,2 +1,56 @@
-import {getStore,saveStore} from "@/lib/store";import bcrypt from "bcryptjs";import {NextResponse} from "next/server";
-export async function POST(req:Request){const {currentPassword,newPassword}=await req.json();const db=getStore();if(!bcrypt.compareSync(currentPassword||"",db.settings.adminPasswordHash))return NextResponse.json({error:"Current password is incorrect"},{status:401});if(!newPassword||newPassword.length<8)return NextResponse.json({error:"New password must contain at least 8 characters"},{status:400});db.settings.adminPasswordHash=bcrypt.hashSync(newPassword,10);saveStore(db);return NextResponse.json({ok:true})}
+import bcrypt from "bcryptjs";
+import { NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/auth";
+import { checkRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit";
+import { getAdminPasswordHash, persistAdminPasswordHash } from "@/lib/settings";
+
+export async function POST(req: Request) {
+  const authError = await requireAdmin(req);
+  if (authError) return authError;
+
+  const ip = getClientIp(req);
+  const limit = checkRateLimit(`admin_chpw:${ip}`, 5, 15 * 60 * 1000);
+  if (!limit.allowed) {
+    return rateLimitResponse(limit.retryAfterSec);
+  }
+
+  try {
+    const body = await req.json().catch(() => ({}));
+    const currentPassword = typeof body?.currentPassword === "string" ? body.currentPassword : "";
+    const newPassword = typeof body?.newPassword === "string" ? body.newPassword : "";
+
+    const existingHash = await getAdminPasswordHash();
+    if (!existingHash) {
+      return NextResponse.json({ error: "Admin password is not configured." }, { status: 503 });
+    }
+
+    const matches = await bcrypt.compare(currentPassword, existingHash);
+    if (!matches) {
+      return NextResponse.json({ error: "Current password is incorrect" }, { status: 401 });
+    }
+
+    if (newPassword.length < 8 || newPassword.length > 128) {
+      return NextResponse.json(
+        { error: "New password must be 8–128 characters" },
+        { status: 400 }
+      );
+    }
+
+    const newHash = await bcrypt.hash(newPassword, 10);
+    const persisted = await persistAdminPasswordHash(newHash);
+    if (!persisted) {
+      return NextResponse.json(
+        {
+          error:
+            "Cannot persist password change without Supabase service-role storage in production.",
+        },
+        { status: 500 }
+      );
+    }
+
+    return NextResponse.json({ ok: true });
+  } catch (err: any) {
+    console.error("[Admin Change Password Error]", err?.message || err);
+    return NextResponse.json({ error: "Could not update password." }, { status: 500 });
+  }
+}

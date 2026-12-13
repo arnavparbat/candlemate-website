@@ -2,8 +2,21 @@
 
 import { useEffect, useState, useMemo, useRef } from "react";
 import { Order, OrderStatus, Product } from "@/lib/types";
-import { supabase, getSupabase, isSupabaseConfigured } from "@/lib/supabase";
 import Link from "next/link";
+
+function isSafePreviewImageUrl(value?: string | null): value is string {
+  if (!value || typeof value !== "string") return false;
+  const trimmed = value.trim();
+  if (trimmed.startsWith("data:image/jpeg;base64,") || trimmed.startsWith("data:image/png;base64,") || trimmed.startsWith("data:image/webp;base64,")) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
 
 const statuses: OrderStatus[] = [
   "Payment Pending",
@@ -339,60 +352,49 @@ export default function Admin() {
   }
 
   function openScreenshotInNewWindow(dataUrl: string, orderId: string, customerName: string) {
-    const win = window.open("", "_blank");
+    if (!isSafePreviewImageUrl(dataUrl)) {
+      setNotice("Blocked unsafe screenshot URL.");
+      return;
+    }
+
+    const win = window.open("", "_blank", "noopener,noreferrer");
     if (!win) return;
-    win.document.write(`
-      <!DOCTYPE html>
-      <html>
-        <head>
-          <meta charset="utf-8" />
-          <title>Payment Screenshot - Order ${orderId} (${customerName})</title>
-          <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-          <style>
-            body {
-              margin: 0;
-              background: #19120c;
-              color: #f5ede0;
-              font-family: system-ui, -apple-system, sans-serif;
-              min-height: 100vh;
-              display: flex;
-              flex-direction: column;
-              align-items: center;
-              justify-content: center;
-              padding: 20px;
-              box-sizing: border-box;
-            }
-            .card {
-              background: #281910;
-              border: 1px solid #4a3020;
-              border-radius: 16px;
-              padding: 20px;
-              max-width: 900px;
-              width: 100%;
-              box-shadow: 0 20px 50px rgba(0,0,0,0.6);
-              text-align: center;
-            }
-            h2 { margin: 0 0 6px 0; font-size: 1.3rem; color: #f5d09b; }
-            p { margin: 0 0 16px 0; font-size: 0.85rem; color: #c49c7f; }
-            img {
-              max-width: 100%;
-              max-height: 80vh;
-              object-fit: contain;
-              border-radius: 8px;
-              border: 1px solid #5a3c28;
-            }
-          </style>
-        </head>
-        <body>
-          <div class="card">
-            <h2>Order ${orderId} — Payment Screenshot</h2>
-            <p>Customer: ${customerName}</p>
-            <img src="${dataUrl}" alt="Payment Screenshot" />
-          </div>
-        </body>
-      </html>
-    `);
-    win.document.close();
+
+    const doc = win.document;
+    doc.title = `Payment Screenshot - Order ${orderId}`;
+
+    const metaViewport = doc.createElement("meta");
+    metaViewport.name = "viewport";
+    metaViewport.content = "width=device-width, initial-scale=1.0";
+    doc.head.appendChild(metaViewport);
+
+    const style = doc.createElement("style");
+    style.textContent = `
+      body { margin: 0; background: #19120c; color: #f5ede0; font-family: system-ui, -apple-system, sans-serif; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px; box-sizing: border-box; }
+      .card { background: #281910; border: 1px solid #4a3020; border-radius: 16px; padding: 20px; max-width: 900px; width: 100%; box-shadow: 0 20px 50px rgba(0,0,0,0.6); text-align: center; }
+      h2 { margin: 0 0 6px 0; font-size: 1.3rem; color: #f5d09b; }
+      p { margin: 0 0 16px 0; font-size: 0.85rem; color: #c49c7f; }
+      img { max-width: 100%; max-height: 80vh; object-fit: contain; border-radius: 8px; border: 1px solid #5a3c28; }
+    `;
+    doc.head.appendChild(style);
+
+    const card = doc.createElement("div");
+    card.className = "card";
+
+    const heading = doc.createElement("h2");
+    heading.textContent = `Order ${orderId} — Payment Screenshot`;
+
+    const subtitle = doc.createElement("p");
+    subtitle.textContent = `Customer: ${customerName}`;
+
+    const img = doc.createElement("img");
+    img.src = dataUrl;
+    img.alt = "Payment Screenshot";
+
+    card.appendChild(heading);
+    card.appendChild(subtitle);
+    card.appendChild(img);
+    doc.body.replaceChildren(card);
   }
 
   async function deleteScreenshotEarly(id: string) {
@@ -670,56 +672,22 @@ export default function Admin() {
   }
 
   // ----------------------------------------------------
-  // Data Fetching & Sync
+  // Data Fetching & Sync (Authenticated Server APIs)
   // ----------------------------------------------------
+  async function handleLogout() {
+    await fetch("/api/admin/logout", { method: "POST" }).catch(() => {});
+    window.location.href = "/admin/login";
+  }
+
   async function load() {
     setIsLoadingData(true);
-    let o: Order[] = [];
     try {
-      if (isSupabaseConfigured()) {
-        const { data, error } = await supabase
-          .from("orders")
-          .select("*")
-          .neq("id", "__SYSTEM_STORE_PRODUCTS__")
-          .neq("status", "SYSTEM_INTERNAL")
-          .order("created_at", { ascending: false });
-
-        if (!error && data) {
-          o = data.map((row: any): Order => {
-            const isCashfree = row.payment_method === "Cashfree Gateway" || row.screenshot?.startsWith("CASHFREE_");
-            const isPaid =
-              row.status === "Order Received" &&
-              (row.payment_status === "SUCCESS" || row.screenshot?.startsWith("CASHFREE_AUTO_VERIFIED"));
-            const cfPaymentId = row.screenshot?.startsWith("CASHFREE_AUTO_VERIFIED:")
-              ? row.screenshot.split(":")[1]
-              : undefined;
-
-            return {
-              id: row.id,
-              customer: {
-                name: row.customer_name,
-                phone: row.customer_phone,
-                address: row.customer_address,
-              },
-              items: row.items || [],
-              total: Number(row.total),
-              status: row.status,
-              screenshot: row.screenshot,
-              screenshotExpired: !row.screenshot && Boolean(row.screenshot_expired),
-              screenshotExpiresAt: row.screenshot_expires_at,
-              createdAt: row.created_at,
-              paymentMethod: isCashfree ? "Cashfree Gateway" : undefined,
-              paymentStatus: isPaid ? "SUCCESS" : row.status === "Payment Pending" ? "PENDING" : undefined,
-              cashfreePaymentId: cfPaymentId,
-              transactionId: cfPaymentId,
-            };
-          });
-        } else {
-          o = await fetch("/api/admin/orders").then((r) => r.json());
-        }
-      } else {
-        o = await fetch("/api/admin/orders").then((r) => r.json());
+      const ordersRes = await fetch("/api/admin/orders", { cache: "no-store" });
+      if (ordersRes.status === 401) {
+        window.location.href = "/admin/login";
+        return;
       }
+      const o: Order[] = await ordersRes.json();
 
       const [p, s, cats] = await Promise.all([
         fetch("/api/products").then((r) => r.json()),
@@ -776,73 +744,7 @@ export default function Admin() {
   useEffect(() => {
     load();
 
-    // 1. Supabase Realtime WebSockets
-    let supabaseChannel: any = null;
-    if (isSupabaseConfigured()) {
-      const sb = getSupabase();
-      if (sb) {
-        supabaseChannel = sb
-          .channel("studio-orders-realtime")
-          .on(
-            "postgres_changes",
-            { event: "INSERT", schema: "public", table: "orders" },
-            (payload) => {
-              const row = payload.new;
-              if (row.id === "__SYSTEM_STORE_PRODUCTS__" || row.status === "SYSTEM_INTERNAL") return;
-              const newOrder: Order = {
-                id: row.id,
-                customer: {
-                  name: row.customer_name,
-                  phone: row.customer_phone,
-                  address: row.customer_address,
-                },
-                items: row.items || [],
-                total: Number(row.total),
-                status: row.status,
-                screenshot: row.screenshot,
-                screenshotExpired: !row.screenshot && Boolean(row.screenshot_expired),
-                screenshotExpiresAt: row.screenshot_expires_at,
-                createdAt: row.created_at,
-              };
-
-              setOrders((prev) => {
-                if (prev.some((o) => o.id === newOrder.id)) return prev;
-                return [newOrder, ...prev];
-              });
-              setNewOrderAlert(newOrder);
-              playOrderChime();
-              triggerBrowserNotification(newOrder);
-            }
-          )
-          .on(
-            "postgres_changes",
-            { event: "UPDATE", schema: "public", table: "orders" },
-            (payload) => {
-              const row = payload.new;
-              if (row.id === "__SYSTEM_STORE_PRODUCTS__" || row.status === "SYSTEM_INTERNAL") return;
-              setOrders((prev) =>
-                prev.map((o) =>
-                  o.id === row.id
-                    ? {
-                        ...o,
-                        status: row.status,
-                        screenshot: row.screenshot,
-                        screenshotExpired: !row.screenshot && Boolean(row.screenshot_expired),
-                      }
-                    : o
-                )
-              );
-            }
-          )
-          .subscribe((status) => {
-            if (status === "SUBSCRIBED") {
-              setIsLiveConnected(true);
-            }
-          });
-      }
-    }
-
-    // 2. Server-Sent Events (SSE) fallback
+    // 1. Authenticated Server-Sent Events (SSE) stream
     let eventSource: EventSource | null = null;
     try {
       eventSource = new EventSource("/api/orders/live");
@@ -876,20 +778,16 @@ export default function Admin() {
         } catch {}
       };
       eventSource.onerror = () => {
-        if (!isSupabaseConfigured()) {
-          setIsLiveConnected(false);
-        }
+        setIsLiveConnected(false);
       };
     } catch {
-      if (!isSupabaseConfigured()) {
-        setIsLiveConnected(false);
-      }
+      setIsLiveConnected(false);
     }
 
-    // 3. Heartbeat polling every 10 seconds
+    // 2. Heartbeat polling every 10 seconds
     const pollInterval = setInterval(() => {
-      fetch("/api/admin/orders")
-        .then((r) => r.json())
+      fetch("/api/admin/orders", { cache: "no-store" })
+        .then((r) => (r.ok ? r.json() : null))
         .then((freshOrders) => {
           if (Array.isArray(freshOrders)) {
             setOrders((prev) => {
@@ -909,10 +807,6 @@ export default function Admin() {
     }, 10000);
 
     return () => {
-      if (supabaseChannel) {
-        const sb = getSupabase();
-        sb?.removeChannel(supabaseChannel);
-      }
       if (eventSource) eventSource.close();
       clearInterval(pollInterval);
     };
@@ -925,14 +819,15 @@ export default function Admin() {
     setOrders((prev) =>
       prev.map((o) => (o.id === id ? { ...o, status: newStatus } : o))
     );
-    if (isSupabaseConfigured()) {
-      await supabase.from("orders").update({ status: newStatus }).eq("id", id);
-    }
-    await fetch(`/api/admin/orders/${id}/status`, {
+    const res = await fetch(`/api/admin/orders/${encodeURIComponent(id)}/status`, {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status: newStatus }),
     });
+    if (res.status === 401) {
+      window.location.href = "/admin/login";
+      return;
+    }
     setNotice(`Updated order ${id} status to "${newStatus}"`);
     load();
   }
@@ -1718,13 +1613,20 @@ export default function Admin() {
               <span>Add Candle</span>
             </button>
 
-            {/* Store Link */}
+            {/* Store Link & Sign Out */}
             <Link
               href="/"
               className="hidden sm:inline-flex items-center rounded-full bg-white/80 border border-[#8a614820] px-3 py-1 text-xs font-medium text-[#765442] hover:text-ink hover:bg-white transition active:scale-95"
             >
               Store ↗
             </Link>
+            <button
+              type="button"
+              onClick={handleLogout}
+              className="inline-flex items-center rounded-full bg-white/80 border border-[#8a614825] px-3 py-1 text-xs font-semibold text-[#765442] hover:text-rose-700 hover:border-rose-300 transition active:scale-95 cursor-pointer"
+            >
+              Sign out
+            </button>
           </div>
         </div>
 
@@ -3708,7 +3610,7 @@ export default function Admin() {
             </div>
 
             <div className="flex-1 overflow-auto bg-[#2b1911] p-4 flex items-center justify-center min-h-[260px]">
-              {selectedScreenshotOrder.screenshot ? (
+              {isSafePreviewImageUrl(selectedScreenshotOrder.screenshot) ? (
                 <img
                   src={selectedScreenshotOrder.screenshot}
                   alt="Payment Screenshot"
@@ -3716,7 +3618,7 @@ export default function Admin() {
                 />
               ) : (
                 <div className="text-center text-stone-300 p-8">
-                  <p className="font-bold">Screenshot Expired</p>
+                  <p className="font-bold">Screenshot Expired or Unavailable</p>
                   <p className="text-xs text-stone-400 mt-1">This payment screenshot was automatically purged from cloud storage.</p>
                 </div>
               )}
@@ -3724,7 +3626,7 @@ export default function Admin() {
 
             <div className="flex items-center justify-between gap-3 border-t border-[#8a614820] bg-[#f5ede0] px-4 sm:px-6 py-3">
               <div className="flex items-center gap-2">
-                {selectedScreenshotOrder.screenshot && (
+                {isSafePreviewImageUrl(selectedScreenshotOrder.screenshot) && (
                   <>
                     <button
                       type="button"
@@ -3742,6 +3644,7 @@ export default function Admin() {
                     <a
                       href={selectedScreenshotOrder.screenshot}
                       download={`payment-order-${selectedScreenshotOrder.id}.jpg`}
+                      rel="noopener noreferrer"
                       className="rounded-xl bg-ink text-white px-3 py-1.5 text-xs font-bold hover:bg-clay"
                     >
                       Download ↓

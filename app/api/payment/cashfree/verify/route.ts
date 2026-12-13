@@ -1,112 +1,117 @@
 import { NextResponse } from "next/server";
+import { isAdminAuthenticated } from "@/lib/auth";
 import { getCashfreeOrder, getCashfreeOrderPayments } from "@/lib/cashfree";
 import { getStore, saveStore } from "@/lib/store";
-import { isSupabaseConfigured, supabase } from "@/lib/supabase";
+import {
+  isSupabaseAdminConfigured,
+  fetchOrderByIdFromSupabase,
+  updateOrderPaymentInSupabase,
+} from "@/lib/supabase-admin";
 import { notifyStudioNewOrder } from "@/lib/order-events";
 import { Order } from "@/lib/types";
 
-async function verifyOrder(orderId: string) {
-  if (!orderId) {
-    return { success: false, error: "Missing orderId parameter." };
+function toPublicSummary(order: Order) {
+  return {
+    id: order.id,
+    items: (order.items || []).map((item) => ({
+      id: item.id,
+      name: item.name,
+      price: Number(item.price) || 0,
+      quantity: Number(item.quantity) || 1,
+    })),
+    total: Number(order.total) || 0,
+    status: order.status,
+    paymentMethod: order.paymentMethod,
+    transactionId: order.transactionId,
+  };
+}
+
+async function verifyOrder(orderId: string, includeAdminDetails: boolean) {
+  if (!orderId || !/^CM-[A-Za-z0-9_-]{4,24}$/.test(orderId)) {
+    return { success: false, error: "Invalid orderId parameter." };
   }
 
-  // 1. Fetch ground truth directly from Cashfree API
   const cfOrder = await getCashfreeOrder(orderId);
   const payments = await getCashfreeOrderPayments(orderId);
 
-  const successfulPayment = payments.find((p) => p.payment_status === "SUCCESS");
-  const isPaid = cfOrder.order_status === "PAID" || !!successfulPayment;
-  const cfPaymentId = successfulPayment?.cf_payment_id
-    ? String(successfulPayment.cf_payment_id)
-    : "";
-
-  const screenshotProof = `CASHFREE_AUTO_VERIFIED:${cfPaymentId || "PAID"}`;
-
-  // 2. Fetch order from memory store OR Supabase
   const db = getStore();
   let matchedOrder: Order | undefined = db.orders.find((o) => o.id === orderId);
 
-  if (!matchedOrder && isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase
-        .from("orders")
-        .select("*")
-        .eq("id", orderId)
-        .maybeSingle();
-
-      if (!error && data) {
-        matchedOrder = {
-          id: data.id,
-          customer: {
-            name: data.customer_name,
-            phone: data.customer_phone,
-            address: data.customer_address,
-          },
-          items: data.items || [],
-          total: Number(data.total),
-          status: data.status,
-          screenshot: data.screenshot,
-          createdAt: data.created_at,
-        };
-      }
-    } catch (err: any) {
-      console.warn("[Cashfree Verify] Supabase fetch fallback warning:", err.message);
-    }
+  if (!matchedOrder && isSupabaseAdminConfigured()) {
+    const sbOrder = await fetchOrderByIdFromSupabase(orderId);
+    if (sbOrder) matchedOrder = sbOrder;
   }
 
+  const successfulPayment = payments.find((p) => p.payment_status === "SUCCESS");
+  const statusPaid = cfOrder.order_status === "PAID" || Boolean(successfulPayment);
+
+  // Verify currency & exact amount against stored order
+  const currencyOk = (cfOrder.order_currency || "INR").toUpperCase() === "INR";
+  const expectedAmount = matchedOrder ? Number(matchedOrder.total) : Number(cfOrder.order_amount);
+  const gatewayAmount = Number(
+    successfulPayment ? successfulPayment.payment_amount : cfOrder.order_amount
+  );
+  const amountOk =
+    Number.isFinite(expectedAmount) &&
+    Number.isFinite(gatewayAmount) &&
+    expectedAmount > 0 &&
+    Math.abs(gatewayAmount - expectedAmount) < 0.01;
+
+  const isPaid = statusPaid && currencyOk && amountOk;
+  const cfPaymentId = successfulPayment?.cf_payment_id
+    ? String(successfulPayment.cf_payment_id)
+    : "";
+  const screenshotProof = `CASHFREE_AUTO_VERIFIED:${cfPaymentId || "PAID"}`;
+
   if (isPaid) {
-    // 3. Immediately persist verified status to Supabase (ground truth cloud store)
-    if (isSupabaseConfigured()) {
-      try {
-        await supabase
-          .from("orders")
-          .update({
-            status: "Order Received",
-            screenshot: screenshotProof,
-          })
-          .eq("id", orderId);
-        console.log(`[Cashfree Verify] Successfully marked order ${orderId} as PAID in Supabase.`);
-      } catch (err: any) {
-        console.error("[Cashfree Verify] Error updating Supabase order status:", err.message);
-      }
+    const wasPending =
+      !matchedOrder ||
+      (matchedOrder.paymentStatus !== "SUCCESS" && matchedOrder.status !== "Order Received");
+
+    const paidAt = matchedOrder?.paidAt || new Date().toISOString();
+
+    if (isSupabaseAdminConfigured()) {
+      await updateOrderPaymentInSupabase(orderId, {
+        status: "Order Received",
+        paymentStatus: "SUCCESS",
+        paymentMethod: "Cashfree Gateway",
+        cashfreeOrderId: cfOrder.cf_order_id,
+        cashfreePaymentId: cfPaymentId || "CASHFREE_PAID",
+        transactionId: cfPaymentId || "CASHFREE_PAID",
+        paidAt,
+        screenshot: screenshotProof,
+      });
     }
 
     if (matchedOrder) {
-      const wasPending = matchedOrder.paymentStatus !== "SUCCESS" && matchedOrder.status !== "Order Received";
       matchedOrder.status = "Order Received";
       matchedOrder.paymentStatus = "SUCCESS";
       matchedOrder.paymentMethod = "Cashfree Gateway";
       matchedOrder.cashfreeOrderId = cfOrder.cf_order_id;
       matchedOrder.cashfreePaymentId = cfPaymentId || "CASHFREE_PAID";
       matchedOrder.transactionId = cfPaymentId || "CASHFREE_PAID";
-      matchedOrder.paidAt = matchedOrder.paidAt || new Date().toISOString();
+      matchedOrder.paidAt = paidAt;
       matchedOrder.screenshot = screenshotProof;
-
+      if (!db.orders.some((o) => o.id === matchedOrder!.id)) {
+        db.orders.unshift(matchedOrder);
+      }
       saveStore(db);
 
       if (wasPending) {
         notifyStudioNewOrder(matchedOrder);
       }
-    } else {
-      matchedOrder = {
-        id: orderId,
-        customer: {
-          name: cfOrder.customer_details?.customer_name || "Customer",
-          phone: cfOrder.customer_details?.customer_phone || "",
-          address: "",
-        },
-        items: [],
-        total: Number(cfOrder.order_amount) || 0,
-        status: "Order Received",
-        paymentMethod: "Cashfree Gateway",
-        paymentStatus: "SUCCESS",
-        cashfreeOrderId: cfOrder.cf_order_id,
-        cashfreePaymentId: cfPaymentId || "CASHFREE_PAID",
-        transactionId: cfPaymentId || "CASHFREE_PAID",
-        screenshot: screenshotProof,
-        createdAt: new Date().toISOString(),
-      };
     }
+
+    const summary = matchedOrder
+      ? toPublicSummary(matchedOrder)
+      : {
+          id: orderId,
+          items: [],
+          total: gatewayAmount,
+          status: "Order Received",
+          paymentMethod: "Cashfree Gateway",
+          transactionId: cfPaymentId || "CASHFREE_PAID",
+        };
 
     return {
       success: true,
@@ -114,71 +119,66 @@ async function verifyOrder(orderId: string) {
       status: "PAID",
       orderId,
       paymentId: cfPaymentId || "CASHFREE_PAID",
-      order: matchedOrder,
+      summary,
+      ...(includeAdminDetails && matchedOrder ? { order: matchedOrder } : {}),
     };
-  } else if (cfOrder.order_status === "EXPIRED" || cfOrder.order_status === "TERMINATED") {
-    if (matchedOrder) {
+  }
+
+  if (cfOrder.order_status === "EXPIRED" || cfOrder.order_status === "TERMINATED") {
+    if (matchedOrder && matchedOrder.paymentStatus !== "SUCCESS") {
       matchedOrder.status = "Payment Failed";
       matchedOrder.paymentStatus = "FAILED";
       saveStore(db);
     }
-    if (isSupabaseConfigured()) {
-      try {
-        await supabase
-          .from("orders")
-          .update({ status: "Payment Failed" })
-          .eq("id", orderId);
-      } catch {}
+    if (isSupabaseAdminConfigured() && matchedOrder?.paymentStatus !== "SUCCESS") {
+      await updateOrderPaymentInSupabase(orderId, {
+        status: "Payment Failed",
+        paymentStatus: "FAILED",
+      });
     }
-
-    return {
-      success: true,
-      verified: false,
-      status: cfOrder.order_status,
-      orderId,
-      order: matchedOrder,
-    };
   }
 
   return {
     success: true,
     verified: false,
-    status: cfOrder.order_status, // "ACTIVE"
+    status: cfOrder.order_status,
     orderId,
-    order: matchedOrder,
+    ...(includeAdminDetails && matchedOrder ? { order: matchedOrder } : {}),
   };
 }
 
 export async function GET(req: Request) {
   try {
     const url = new URL(req.url);
-    const orderId = url.searchParams.get("orderId") || url.searchParams.get("order_id");
+    const orderId = (url.searchParams.get("orderId") || url.searchParams.get("order_id") || "").trim();
 
     if (!orderId) {
       return NextResponse.json({ error: "orderId is required" }, { status: 400 });
     }
 
-    const result = await verifyOrder(orderId);
-    return NextResponse.json(result);
+    const isAdmin = await isAdminAuthenticated(req);
+    const result = await verifyOrder(orderId, isAdmin);
+    return NextResponse.json(result, { status: result.success ? 200 : 400 });
   } catch (error: any) {
-    console.error("[Cashfree Verify GET Error]", error);
-    return NextResponse.json({ error: error.message || "Verification failed" }, { status: 500 });
+    console.error("[Cashfree Verify GET Error]", error?.message || error);
+    return NextResponse.json({ error: "Verification failed" }, { status: 500 });
   }
 }
 
 export async function POST(req: Request) {
   try {
     const body = await req.json().catch(() => ({}));
-    const orderId = body.orderId || body.order_id;
+    const orderId = String(body.orderId || body.order_id || "").trim();
 
     if (!orderId) {
       return NextResponse.json({ error: "orderId is required" }, { status: 400 });
     }
 
-    const result = await verifyOrder(orderId);
-    return NextResponse.json(result);
+    const isAdmin = await isAdminAuthenticated(req);
+    const result = await verifyOrder(orderId, isAdmin);
+    return NextResponse.json(result, { status: result.success ? 200 : 400 });
   } catch (error: any) {
-    console.error("[Cashfree Verify POST Error]", error);
-    return NextResponse.json({ error: error.message || "Verification failed" }, { status: 500 });
+    console.error("[Cashfree Verify POST Error]", error?.message || error);
+    return NextResponse.json({ error: "Verification failed" }, { status: 500 });
   }
 }

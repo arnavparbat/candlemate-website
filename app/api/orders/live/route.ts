@@ -1,18 +1,21 @@
+import { requireAdmin } from "@/lib/auth";
 import { orderEmitter } from "@/lib/order-events";
 import { Order } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
 /**
- * Server-Sent Events (SSE) route:
- * Allows the studio dashboard to listen to new incoming customer orders in real-time.
+ * Server-Sent Events (SSE) route (Admin-only):
+ * Allows the authenticated studio dashboard to listen to new incoming customer orders in real-time.
  */
 export async function GET(req: Request) {
+  const authError = await requireAdmin(req);
+  if (authError) return authError;
+
   const encoder = new TextEncoder();
 
   const stream = new ReadableStream({
     start(controller) {
-      // Send initial connection message
       try {
         controller.enqueue(
           encoder.encode(
@@ -21,7 +24,6 @@ export async function GET(req: Request) {
         );
       } catch {}
 
-      // Listener for new orders
       const onNewOrder = (order: Order) => {
         try {
           controller.enqueue(
@@ -34,7 +36,6 @@ export async function GET(req: Request) {
         }
       };
 
-      // Listener for order status updates
       const onStatusUpdated = (data: { id: string; status: string }) => {
         try {
           controller.enqueue(
@@ -54,7 +55,6 @@ export async function GET(req: Request) {
       orderEmitter.on("new_order", onNewOrder);
       orderEmitter.on("status_updated", onStatusUpdated);
 
-      // Keepalive heartbeat ping every 20 seconds
       const pingInterval = setInterval(() => {
         try {
           controller.enqueue(encoder.encode(`: ping\n\n`));

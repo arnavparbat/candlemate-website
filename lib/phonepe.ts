@@ -1,4 +1,5 @@
 import crypto from "crypto";
+import { timingSafeEqualStrings } from "./security";
 
 export interface PhonePeConfig {
   merchantId: string;
@@ -9,10 +10,16 @@ export interface PhonePeConfig {
 }
 
 export function getPhonePeConfig(): PhonePeConfig {
-  const env = (process.env.PHONEPE_ENV || "UAT").toUpperCase();
-  const merchantId = process.env.PHONEPE_MERCHANT_ID || "PGTESTPAYUAT86";
-  const saltKey = process.env.PHONEPE_SALT_KEY || "96434309-7796-489d-8924-ab56988a6076";
-  const saltIndex = process.env.PHONEPE_SALT_INDEX || "1";
+  const env = (process.env.PHONEPE_ENV || "PRODUCTION").toUpperCase().trim();
+  const merchantId = (process.env.PHONEPE_MERCHANT_ID || "").trim();
+  const saltKey = (process.env.PHONEPE_SALT_KEY || "").trim();
+  const saltIndex = (process.env.PHONEPE_SALT_INDEX || "1").trim();
+
+  if (!merchantId || !saltKey) {
+    throw new Error(
+      "PhonePe credentials missing. Ensure PHONEPE_MERCHANT_ID and PHONEPE_SALT_KEY are configured."
+    );
+  }
 
   let hostUrl = process.env.PHONEPE_HOST_URL;
   if (!hostUrl) {
@@ -63,7 +70,7 @@ export function createStatusChecksum(
 }
 
 /**
- * Verifies PhonePe S2S Callback Checksum
+ * Verifies PhonePe S2S Callback Checksum using timing-safe comparison.
  * Formula: SHA256(responseBase64 + saltKey) + "###" + saltIndex
  */
 export function verifyCallbackChecksum(
@@ -72,10 +79,10 @@ export function verifyCallbackChecksum(
   saltKey: string,
   saltIndex: string
 ): boolean {
-  if (!receivedXVerify) return false;
+  if (!responseBase64 || !receivedXVerify || !saltKey) return false;
   const expectedHash = sha256(`${responseBase64}${saltKey}`);
   const expectedChecksum = `${expectedHash}###${saltIndex}`;
-  return expectedChecksum === receivedXVerify;
+  return timingSafeEqualStrings(expectedChecksum, receivedXVerify.trim());
 }
 
 export interface InitiatePaymentParams {
@@ -112,7 +119,6 @@ export async function initiatePhonePePay(
 ): Promise<PhonePeInitiateResponse> {
   const config = getPhonePeConfig();
 
-  // PhonePe amounts are in Paise (1 INR = 100 Paise)
   const amountInPaise = Math.round(params.amount * 100);
   const rawPhone = (params.mobileNumber || "9999999999").replace(/[^0-9]/g, "");
   const mobileNumber = rawPhone.length >= 10 ? rawPhone.slice(-10) : "9999999999";
@@ -170,14 +176,15 @@ export async function fetchPhonePeStatus(
   merchantTransactionId: string
 ): Promise<PhonePeStatusResponse> {
   const config = getPhonePeConfig();
+  const safeTxnId = encodeURIComponent(merchantTransactionId);
   const xVerify = createStatusChecksum(
     config.merchantId,
-    merchantTransactionId,
+    safeTxnId,
     config.saltKey,
     config.saltIndex
   );
 
-  const endpoint = `${config.hostUrl}/pg/v1/status/${config.merchantId}/${merchantTransactionId}`;
+  const endpoint = `${config.hostUrl}/pg/v1/status/${encodeURIComponent(config.merchantId)}/${safeTxnId}`;
   const response = await fetch(endpoint, {
     method: "GET",
     headers: {

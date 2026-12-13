@@ -1,21 +1,23 @@
-import { getStore, saveStore, getStoreAsync, saveStoreAsync } from "@/lib/store";
-import { isSupabaseConfigured, deleteScreenshotFromSupabase } from "@/lib/supabase";
 import { NextResponse } from "next/server";
+import { requireAdmin } from "@/lib/auth";
+import { getStore, saveStore } from "@/lib/store";
+import { isSupabaseAdminConfigured, deleteScreenshotFromSupabase } from "@/lib/supabase-admin";
 
 export const dynamic = "force-dynamic";
 
 export async function DELETE(
-  _req: Request,
+  req: Request,
   { params }: { params: Promise<{ id: string }> }
 ) {
+  const authError = await requireAdmin(req);
+  if (authError) return authError;
+
   const { id } = await params;
 
-  // 1. Delete from Supabase if configured
-  if (isSupabaseConfigured()) {
+  if (isSupabaseAdminConfigured()) {
     await deleteScreenshotFromSupabase(id);
   }
 
-  // 2. Fallback to local store
   const db = getStore();
   const order = db.orders.find((o) => o.id === id);
 

@@ -4,25 +4,16 @@ import {
   verifyCallbackChecksum,
   fetchPhonePeStatus,
 } from "@/lib/phonepe";
+import { getAppOrigin } from "@/lib/security";
 import { getStore, saveStore } from "@/lib/store";
-import { isSupabaseConfigured, updateOrderStatusInSupabase, supabase } from "@/lib/supabase";
+import {
+  isSupabaseAdminConfigured,
+  fetchOrderByIdFromSupabase,
+  fetchOrderByPhonePeTxnFromSupabase,
+  updateOrderPaymentInSupabase,
+} from "@/lib/supabase-admin";
 import { notifyStudioNewOrder } from "@/lib/order-events";
 import { Order } from "@/lib/types";
-
-function getRequestOrigin(req: Request): string {
-  const originHeader = req.headers.get("origin");
-  if (originHeader) return originHeader.replace(/\/$/, "");
-
-  if (process.env.NEXT_PUBLIC_BASE_URL) {
-    return process.env.NEXT_PUBLIC_BASE_URL.replace(/\/$/, "");
-  }
-
-  const host = req.headers.get("x-forwarded-host") || req.headers.get("host");
-  const proto = req.headers.get("x-forwarded-proto") || (host?.includes("localhost") ? "http" : "https");
-
-  if (host) return `${proto}://${host}`;
-  return "http://localhost:3000";
-}
 
 async function parseRequestBody(req: Request): Promise<{ responseBase64?: string; rawBody?: any }> {
   const contentType = req.headers.get("content-type") || "";
@@ -62,11 +53,89 @@ async function parseRequestBody(req: Request): Promise<{ responseBase64?: string
   }
 }
 
+async function verifyAndApplyPhonePeStatus(order: Order): Promise<{
+  isSuccess: boolean;
+  transactionId: string;
+}> {
+  if (!order.phonepeTransactionId) {
+    return { isSuccess: false, transactionId: "" };
+  }
+
+  // Sole source of truth: PhonePe Status Check API
+  const statusCheck = await fetchPhonePeStatus(order.phonepeTransactionId);
+  const expectedPaise = Math.round(Number(order.total) * 100);
+  const returnedPaise = Number(statusCheck.data?.amount);
+  const txnMatches =
+    statusCheck.data?.merchantTransactionId === order.phonepeTransactionId;
+  const amountMatches =
+    Number.isFinite(expectedPaise) &&
+    expectedPaise > 0 &&
+    returnedPaise === expectedPaise;
+
+  const isSuccess = Boolean(
+    statusCheck.success &&
+      statusCheck.data?.state === "COMPLETED" &&
+      txnMatches &&
+      amountMatches
+  );
+
+  const transactionId = statusCheck.data?.transactionId || "";
+  const db = getStore();
+
+  if (isSuccess) {
+    const wasPending = order.paymentStatus !== "SUCCESS";
+    const paidAt = order.paidAt || new Date().toISOString();
+    const resolvedTxn = transactionId || order.transactionId || "PHONEPE-VERIFIED";
+    const screenshotProof = `PHONEPE_AUTO_VERIFIED:${resolvedTxn}`;
+
+    order.status = "Order Received";
+    order.paymentStatus = "SUCCESS";
+    order.transactionId = resolvedTxn;
+    order.paidAt = paidAt;
+    order.screenshot = screenshotProof;
+
+    if (!db.orders.some((o) => o.id === order.id)) {
+      db.orders.unshift(order);
+    }
+    saveStore(db);
+
+    if (isSupabaseAdminConfigured()) {
+      await updateOrderPaymentInSupabase(order.id, {
+        status: "Order Received",
+        paymentStatus: "SUCCESS",
+        paymentMethod: "PhonePe Gateway",
+        transactionId: resolvedTxn,
+        paidAt,
+        screenshot: screenshotProof,
+      });
+    }
+
+    if (wasPending) {
+      notifyStudioNewOrder(order);
+    }
+
+    return { isSuccess: true, transactionId: resolvedTxn };
+  }
+
+  if (statusCheck.data?.state === "FAILED" && order.paymentStatus !== "SUCCESS") {
+    order.status = "Payment Failed";
+    order.paymentStatus = "FAILED";
+    saveStore(db);
+    if (isSupabaseAdminConfigured()) {
+      await updateOrderPaymentInSupabase(order.id, {
+        status: "Payment Failed",
+        paymentStatus: "FAILED",
+      });
+    }
+  }
+
+  return { isSuccess: false, transactionId };
+}
+
 export async function POST(req: Request) {
-  const origin = getRequestOrigin(req);
+  const origin = getAppOrigin();
   const url = new URL(req.url);
-  const queryOrderId = url.searchParams.get("orderId");
-  const config = getPhonePeConfig();
+  const queryOrderId = (url.searchParams.get("orderId") || "").trim();
 
   const isBrowserRequest =
     req.headers.get("accept")?.includes("text/html") ||
@@ -74,116 +143,83 @@ export async function POST(req: Request) {
     req.headers.get("content-type")?.includes("application/x-www-form-urlencoded");
 
   try {
+    const config = getPhonePeConfig();
     const { responseBase64, rawBody } = await parseRequestBody(req);
     const xVerifyHeader = req.headers.get("x-verify") || "";
 
-    let merchantTransactionId = "";
-    let isSuccess = false;
-    let transactionId = "";
-    let decodedResponse: any = null;
-
-    if (responseBase64) {
-      // 1. Verify Checksum if x-verify header is supplied
-      if (xVerifyHeader) {
-        const isValid = verifyCallbackChecksum(
-          responseBase64,
-          xVerifyHeader,
-          config.saltKey,
-          config.saltIndex
-        );
-        if (!isValid) {
-          console.warn("[PhonePe Callback] Checksum verification mismatch!");
-        }
+    // S2S callbacks MUST provide a valid x-verify checksum over responseBase64
+    if (!isBrowserRequest) {
+      if (
+        !responseBase64 ||
+        !xVerifyHeader ||
+        !verifyCallbackChecksum(responseBase64, xVerifyHeader, config.saltKey, config.saltIndex)
+      ) {
+        console.warn("[PhonePe Callback] Rejected S2S callback with invalid/missing checksum.");
+        return NextResponse.json({ error: "Invalid callback signature" }, { status: 401 });
       }
+    } else if (xVerifyHeader && responseBase64) {
+      const valid = verifyCallbackChecksum(
+        responseBase64,
+        xVerifyHeader,
+        config.saltKey,
+        config.saltIndex
+      );
+      if (!valid) {
+        console.warn("[PhonePe Callback] Browser POST checksum mismatch.");
+        return NextResponse.redirect(
+          `${origin}/checkout?orderId=${encodeURIComponent(queryOrderId)}&status=failed`,
+          { status: 303 }
+        );
+      }
+    }
 
+    let merchantTransactionId = "";
+    if (responseBase64) {
       try {
         const decodedText = Buffer.from(responseBase64, "base64").toString("utf-8");
-        decodedResponse = JSON.parse(decodedText);
-        merchantTransactionId = decodedResponse.data?.merchantTransactionId || "";
-        transactionId = decodedResponse.data?.transactionId || "";
-        isSuccess =
-          decodedResponse.code === "PAYMENT_SUCCESS" ||
-          decodedResponse.data?.state === "COMPLETED";
-      } catch (e: any) {
-        console.error("[PhonePe Callback] Error decoding base64 payload:", e.message);
+        const decoded = JSON.parse(decodedText);
+        merchantTransactionId = String(decoded?.data?.merchantTransactionId || "").trim();
+      } catch {
+        // ignore decode error
       }
-    } else if (rawBody) {
-      merchantTransactionId =
-        rawBody.merchantTransactionId ||
-        rawBody.transactionId ||
-        "";
-      if (rawBody.code === "PAYMENT_SUCCESS") {
-        isSuccess = true;
-      }
+    } else if (rawBody?.merchantTransactionId) {
+      merchantTransactionId = String(rawBody.merchantTransactionId).trim();
     }
 
-    // 2. Fetch ground-truth status from PhonePe Status Check API if we have merchantTransactionId
-    if (merchantTransactionId) {
-      try {
-        const statusCheck = await fetchPhonePeStatus(merchantTransactionId);
-        if (
-          statusCheck.success &&
-          (statusCheck.code === "PAYMENT_SUCCESS" || statusCheck.data?.state === "COMPLETED")
-        ) {
-          isSuccess = true;
-          if (statusCheck.data?.transactionId) {
-            transactionId = statusCheck.data.transactionId;
-          }
-        }
-      } catch (err: any) {
-        console.warn("[PhonePe Callback] Error verifying status via Status API:", err.message);
-      }
-    }
-
-    // 3. Find and update order
     const db = getStore();
-    let matchedOrder: Order | undefined = db.orders.find(
-      (o) =>
-        (queryOrderId && o.id === queryOrderId) ||
-        (merchantTransactionId && o.phonepeTransactionId === merchantTransactionId)
-    );
+    let matchedOrder: Order | undefined;
 
-    if (matchedOrder) {
-      if (isSuccess) {
-        matchedOrder.status = "Order Received";
-        matchedOrder.paymentStatus = "SUCCESS";
-        matchedOrder.transactionId = transactionId || matchedOrder.transactionId || "PHONEPE-VERIFIED";
-        matchedOrder.paidAt = new Date().toISOString();
-        matchedOrder.screenshot = `PHONEPE_AUTO_VERIFIED:${matchedOrder.transactionId}`;
-
-        // Notify studio dashboard via SSE
-        notifyStudioNewOrder(matchedOrder);
-
-        // Update in Supabase
-        if (isSupabaseConfigured()) {
-          try {
-            await updateOrderStatusInSupabase(matchedOrder.id, "Order Received");
-            await supabase
-              .from("orders")
-              .update({
-                screenshot: matchedOrder.screenshot,
-                status: "Order Received",
-              })
-              .eq("id", matchedOrder.id);
-          } catch (e: any) {
-            console.error("[PhonePe Callback] Supabase update error:", e.message);
-          }
-        }
-      } else {
-        matchedOrder.status = "Payment Failed";
-        matchedOrder.paymentStatus = "FAILED";
+    if (merchantTransactionId) {
+      matchedOrder = db.orders.find((o) => o.phonepeTransactionId === merchantTransactionId);
+      if (!matchedOrder && isSupabaseAdminConfigured()) {
+        matchedOrder = (await fetchOrderByPhonePeTxnFromSupabase(merchantTransactionId)) || undefined;
       }
-      saveStore(db);
+    } else if (isBrowserRequest && queryOrderId) {
+      matchedOrder = db.orders.find((o) => o.id === queryOrderId);
+      if (!matchedOrder && isSupabaseAdminConfigured()) {
+        matchedOrder = (await fetchOrderByIdFromSupabase(queryOrderId)) || undefined;
+      }
+    }
+
+    // Ensure queryOrderId, if provided, agrees with the matched order
+    if (matchedOrder && queryOrderId && matchedOrder.id !== queryOrderId) {
+      matchedOrder = undefined;
+    }
+
+    let isSuccess = false;
+    let transactionId = "";
+    if (matchedOrder) {
+      const verified = await verifyAndApplyPhonePeStatus(matchedOrder);
+      isSuccess = verified.isSuccess;
+      transactionId = verified.transactionId;
     }
 
     const targetOrderId = matchedOrder?.id || queryOrderId || "";
 
-    // 4. Return response: browser redirect or JSON for webhook
     if (isBrowserRequest) {
       const redirectTarget = isSuccess
         ? `${origin}/checkout?orderId=${encodeURIComponent(targetOrderId)}&status=success`
         : `${origin}/checkout?orderId=${encodeURIComponent(targetOrderId)}&status=failed`;
-
       return NextResponse.redirect(redirectTarget, { status: 303 });
     }
 
@@ -194,10 +230,10 @@ export async function POST(req: Request) {
       transactionId,
     });
   } catch (err: any) {
-    console.error("[PhonePe Callback] Unhandled callback error:", err);
+    console.error("[PhonePe Callback] Unhandled callback error:", err?.message || err);
     if (isBrowserRequest) {
       return NextResponse.redirect(
-        `${origin}/checkout?orderId=${encodeURIComponent(queryOrderId || "")}&status=error`,
+        `${origin}/checkout?orderId=${encodeURIComponent(queryOrderId)}&status=error`,
         { status: 303 }
       );
     }
@@ -206,47 +242,34 @@ export async function POST(req: Request) {
 }
 
 export async function GET(req: Request) {
-  const origin = getRequestOrigin(req);
+  const origin = getAppOrigin();
   const url = new URL(req.url);
-  const orderId = url.searchParams.get("orderId");
+  const orderId = (url.searchParams.get("orderId") || "").trim();
 
   if (!orderId) {
     return NextResponse.redirect(`${origin}/checkout`, { status: 303 });
   }
 
-  // Check order status
   const db = getStore();
-  const order = db.orders.find((o) => o.id === orderId);
+  let order = db.orders.find((o) => o.id === orderId);
+  if (!order && isSupabaseAdminConfigured()) {
+    order = (await fetchOrderByIdFromSupabase(orderId)) || undefined;
+  }
 
-  if (order?.phonepeTransactionId && order.paymentStatus !== "SUCCESS") {
-    try {
-      const statusRes = await fetchPhonePeStatus(order.phonepeTransactionId);
-      if (
-        statusRes.success &&
-        (statusRes.code === "PAYMENT_SUCCESS" || statusRes.data?.state === "COMPLETED")
-      ) {
-        order.status = "Order Received";
-        order.paymentStatus = "SUCCESS";
-        order.transactionId = statusRes.data?.transactionId || "PHONEPE-VERIFIED";
-        order.paidAt = new Date().toISOString();
-        order.screenshot = `PHONEPE_AUTO_VERIFIED:${order.transactionId}`;
-        saveStore(db);
-        notifyStudioNewOrder(order);
-
-        if (isSupabaseConfigured()) {
-          await updateOrderStatusInSupabase(order.id, "Order Received");
-          await supabase
-            .from("orders")
-            .update({ screenshot: order.screenshot, status: "Order Received" })
-            .eq("id", order.id);
-        }
+  let isSuccess = false;
+  if (order) {
+    if (order.paymentStatus === "SUCCESS") {
+      isSuccess = true;
+    } else if (order.phonepeTransactionId) {
+      try {
+        const verified = await verifyAndApplyPhonePeStatus(order);
+        isSuccess = verified.isSuccess;
+      } catch (e: any) {
+        console.warn("[PhonePe Callback GET] Status check error:", e.message);
       }
-    } catch (e: any) {
-      console.warn("[PhonePe Callback GET] Status check error:", e.message);
     }
   }
 
-  const isSuccess = order?.paymentStatus === "SUCCESS" || order?.status === "Order Received";
   const redirectTarget = isSuccess
     ? `${origin}/checkout?orderId=${encodeURIComponent(orderId)}&status=success`
     : `${origin}/checkout?orderId=${encodeURIComponent(orderId)}&status=failed`;
