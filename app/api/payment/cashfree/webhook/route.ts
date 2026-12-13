@@ -91,7 +91,6 @@ export async function POST(req: Request) {
     const cfPaymentId = successfulPayment?.cf_payment_id
       ? String(successfulPayment.cf_payment_id)
       : String(payload?.data?.payment?.cf_payment_id || "");
-    const screenshotProof = `CASHFREE_AUTO_VERIFIED:${cfPaymentId || "PAID"}`;
     const paidAt = matchedOrder.paidAt || new Date().toISOString();
 
     if (isSupabaseAdminConfigured()) {
@@ -103,7 +102,6 @@ export async function POST(req: Request) {
         cashfreePaymentId: cfPaymentId || "CASHFREE_PAID",
         transactionId: cfPaymentId || "CASHFREE_PAID",
         paidAt,
-        screenshot: screenshotProof,
       });
     }
 
@@ -114,7 +112,6 @@ export async function POST(req: Request) {
     if (cfPaymentId) matchedOrder.cashfreePaymentId = cfPaymentId;
     matchedOrder.transactionId = cfPaymentId || matchedOrder.transactionId || "CASHFREE_PAID";
     matchedOrder.paidAt = paidAt;
-    matchedOrder.screenshot = screenshotProof;
 
     if (!db.orders.some((o) => o.id === matchedOrder!.id)) {
       db.orders.unshift(matchedOrder);

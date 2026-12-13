@@ -69,9 +69,13 @@ export async function persistAdminPasswordHash(newHash: string): Promise<boolean
 
 export async function getConfiguredUpiId(): Promise<string> {
   if (isSupabaseAdminConfigured()) {
-    const cloudUpi = await getSettingFromSupabase<string>("upi_id");
-    if (typeof cloudUpi === "string" && cloudUpi.trim()) {
-      return cloudUpi.trim();
+    try {
+      const cloudUpi = await getSettingFromSupabase<string>("upi_id");
+      if (typeof cloudUpi === "string" && cloudUpi.trim()) {
+        return cloudUpi.trim();
+      }
+    } catch (err: any) {
+      console.warn("[Settings] Falling back from Supabase UPI lookup:", err?.message || err);
     }
   }
 

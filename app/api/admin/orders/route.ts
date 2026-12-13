@@ -4,7 +4,6 @@ import { getStore } from "@/lib/store";
 import {
   isSupabaseAdminConfigured,
   fetchOrdersFromSupabase,
-  resolveAdminScreenshotUrl,
 } from "@/lib/supabase-admin";
 
 export const dynamic = "force-dynamic";
@@ -21,16 +20,5 @@ export async function GET(req: Request) {
     }
   }
 
-  // Resolve private bucket screenshot paths to short-lived signed URLs for the admin UI
-  const resolved = await Promise.all(
-    orders.map(async (order) => {
-      if (order.screenshot && order.screenshot.startsWith("storage:")) {
-        const signed = await resolveAdminScreenshotUrl(order.screenshot, 180);
-        return { ...order, screenshot: signed };
-      }
-      return order;
-    })
-  );
-
-  return NextResponse.json(resolved);
+  return NextResponse.json(orders);
 }

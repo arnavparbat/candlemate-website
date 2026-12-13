@@ -61,7 +61,6 @@ export async function POST(req: Request) {
       paymentMethod: "PhonePe Gateway",
       paymentStatus: "PENDING",
       phonepeTransactionId: merchantTransactionId,
-      screenshot: "PHONEPE_GATEWAY_PENDING",
       createdAt: now.toISOString(),
     };
 

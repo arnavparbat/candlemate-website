@@ -52,13 +52,11 @@ export async function GET(req: Request) {
       ) {
         const paidAt = new Date().toISOString();
         const txnId = statusRes.data?.transactionId || "PHONEPE-VERIFIED";
-        const screenshotProof = `PHONEPE_AUTO_VERIFIED:${txnId}`;
 
         order.status = "Order Received";
         order.paymentStatus = "SUCCESS";
         order.transactionId = txnId;
         order.paidAt = paidAt;
-        order.screenshot = screenshotProof;
         saveStore(db);
         notifyStudioNewOrder(order);
 
@@ -69,7 +67,6 @@ export async function GET(req: Request) {
             paymentMethod: "PhonePe Gateway",
             transactionId: txnId,
             paidAt,
-            screenshot: screenshotProof,
           });
         }
       }

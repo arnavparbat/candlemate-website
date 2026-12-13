@@ -4,20 +4,6 @@ import { useEffect, useState, useMemo, useRef } from "react";
 import { Order, OrderStatus, Product } from "@/lib/types";
 import Link from "next/link";
 
-function isSafePreviewImageUrl(value?: string | null): value is string {
-  if (!value || typeof value !== "string") return false;
-  const trimmed = value.trim();
-  if (trimmed.startsWith("data:image/jpeg;base64,") || trimmed.startsWith("data:image/png;base64,") || trimmed.startsWith("data:image/webp;base64,")) {
-    return true;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
-}
-
 const statuses: OrderStatus[] = [
   "Payment Pending",
   "Order Received",
@@ -96,9 +82,6 @@ export default function Admin() {
   const [currentOrderPage, setCurrentOrderPage] = useState<number>(1);
   const [expandedOrderIds, setExpandedOrderIds] = useState<Record<string, boolean>>({});
   const [orderViewMode, setOrderViewMode] = useState<"cards" | "table">("cards");
-
-  // Screenshot Viewer Modal State
-  const [selectedScreenshotOrder, setSelectedScreenshotOrder] = useState<Order | null>(null);
 
   // Add Product Modal & Form State
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -321,94 +304,6 @@ export default function Admin() {
       setNotificationsGranted(Notification.permission === "granted");
     }
   }, []);
-
-  // ----------------------------------------------------
-  // Screenshot Expiry Calculator
-  // ----------------------------------------------------
-  function getScreenshotExpiryInfo(createdAt: string, expiresAt?: string) {
-    const createdTime = new Date(createdAt).getTime();
-    const expiryTime = expiresAt
-      ? new Date(expiresAt).getTime()
-      : createdTime + 3 * 24 * 60 * 60 * 1000;
-    const diff = expiryTime - Date.now();
-
-    if (diff <= 0) {
-      return { isExpired: true, timeLeftText: "Expired (3d limit)" };
-    }
-
-    const hours = Math.floor(diff / (1000 * 60 * 60));
-    const days = Math.floor(hours / 24);
-    const remainingHours = hours % 24;
-
-    if (days > 0) {
-      return { isExpired: false, timeLeftText: `${days}d ${remainingHours}h left` };
-    } else if (hours > 0) {
-      const minutes = Math.floor((diff % (1000 * 60 * 60)) / (1000 * 60));
-      return { isExpired: false, timeLeftText: `${hours}h ${minutes}m left` };
-    } else {
-      const minutes = Math.max(1, Math.floor(diff / (1000 * 60)));
-      return { isExpired: false, timeLeftText: `${minutes}m left` };
-    }
-  }
-
-  function openScreenshotInNewWindow(dataUrl: string, orderId: string, customerName: string) {
-    if (!isSafePreviewImageUrl(dataUrl)) {
-      setNotice("Blocked unsafe screenshot URL.");
-      return;
-    }
-
-    const win = window.open("", "_blank", "noopener,noreferrer");
-    if (!win) return;
-
-    const doc = win.document;
-    doc.title = `Payment Screenshot - Order ${orderId}`;
-
-    const metaViewport = doc.createElement("meta");
-    metaViewport.name = "viewport";
-    metaViewport.content = "width=device-width, initial-scale=1.0";
-    doc.head.appendChild(metaViewport);
-
-    const style = doc.createElement("style");
-    style.textContent = `
-      body { margin: 0; background: #19120c; color: #f5ede0; font-family: system-ui, -apple-system, sans-serif; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 20px; box-sizing: border-box; }
-      .card { background: #281910; border: 1px solid #4a3020; border-radius: 16px; padding: 20px; max-width: 900px; width: 100%; box-shadow: 0 20px 50px rgba(0,0,0,0.6); text-align: center; }
-      h2 { margin: 0 0 6px 0; font-size: 1.3rem; color: #f5d09b; }
-      p { margin: 0 0 16px 0; font-size: 0.85rem; color: #c49c7f; }
-      img { max-width: 100%; max-height: 80vh; object-fit: contain; border-radius: 8px; border: 1px solid #5a3c28; }
-    `;
-    doc.head.appendChild(style);
-
-    const card = doc.createElement("div");
-    card.className = "card";
-
-    const heading = doc.createElement("h2");
-    heading.textContent = `Order ${orderId} — Payment Screenshot`;
-
-    const subtitle = doc.createElement("p");
-    subtitle.textContent = `Customer: ${customerName}`;
-
-    const img = doc.createElement("img");
-    img.src = dataUrl;
-    img.alt = "Payment Screenshot";
-
-    card.appendChild(heading);
-    card.appendChild(subtitle);
-    card.appendChild(img);
-    doc.body.replaceChildren(card);
-  }
-
-  async function deleteScreenshotEarly(id: string) {
-    const res = await fetch(`/api/admin/orders/${id}/screenshot`, {
-      method: "DELETE",
-    });
-    if (res.ok) {
-      setNotice(`Payment screenshot for order ${id} deleted to save cloud storage.`);
-      setSelectedScreenshotOrder(null);
-      load();
-    } else {
-      setNotice("Failed to delete screenshot.");
-    }
-  }
 
   // ----------------------------------------------------
   // Relative Time & Utility Helpers
@@ -706,7 +601,7 @@ export default function Admin() {
         const pendingCfOrders = o.filter(
           (order) =>
             (order.status === "Payment Pending" || order.paymentStatus === "PENDING") &&
-            (order.paymentMethod === "Cashfree Gateway" || order.screenshot?.startsWith("CASHFREE_"))
+            order.paymentMethod === "Cashfree Gateway"
         );
         if (pendingCfOrders.length > 0) {
           pendingCfOrders.forEach((pendingOrder) => {
@@ -721,7 +616,6 @@ export default function Admin() {
                             ...ord,
                             status: "Order Received",
                             paymentStatus: "SUCCESS",
-                            screenshot: `CASHFREE_AUTO_VERIFIED:${res.paymentId || "PAID"}`,
                             transactionId: res.paymentId || "PAID",
                             cashfreePaymentId: res.paymentId || "PAID",
                           }
@@ -765,14 +659,6 @@ export default function Admin() {
           } else if (data.type === "STATUS_UPDATED") {
             setOrders((prev) =>
               prev.map((o) => (o.id === data.id ? { ...o, status: data.status } : o))
-            );
-          } else if (data.type === "SCREENSHOT_DELETED") {
-            setOrders((prev) =>
-              prev.map((o) =>
-                o.id === data.id
-                  ? { ...o, screenshot: undefined, screenshotExpired: true }
-                  : o
-              )
             );
           }
         } catch {}
@@ -2055,12 +1941,10 @@ export default function Admin() {
 
                           {/* Quick Payment Tag preview */}
                           <div className="mt-1 flex items-center gap-1.5 text-[11px]">
-                            {o.paymentMethod === "Cashfree Gateway" || (o.screenshot && o.screenshot.startsWith("CASHFREE_")) ? (
+                            {o.paymentMethod === "Cashfree Gateway" ? (
                               <span className="text-blue-700 font-semibold">⚡ Cashfree Gateway</span>
-                            ) : o.paymentMethod === "PhonePe Gateway" || (o.screenshot && o.screenshot.startsWith("PHONEPE_")) ? (
+                            ) : o.paymentMethod === "PhonePe Gateway" ? (
                               <span className="text-purple-700 font-semibold">⚡ PhonePe Gateway</span>
-                            ) : o.screenshot ? (
-                              <span className="text-emerald-700 font-semibold">📷 Proof Photo Attached</span>
                             ) : (
                               <span className="text-stone-500">Standard Checkout</span>
                             )}
@@ -2163,13 +2047,13 @@ export default function Admin() {
                             </div>
                           </div>
 
-                          {/* 3. Payment Verification & Screenshot View */}
+                          {/* 3. Payment Verification */}
                           <div className="rounded-2xl bg-white border border-[#8a614815] p-3 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                             <div>
                               <span className="text-[10px] font-bold uppercase tracking-wider text-[#765442] block mb-1">
                                 Payment Verification
                               </span>
-                              {o.paymentMethod === "Cashfree Gateway" || (o.screenshot && o.screenshot.startsWith("CASHFREE_")) ? (
+                              {o.paymentMethod === "Cashfree Gateway" ? (
                                 <div className="flex items-center gap-2 flex-wrap">
                                   {o.paymentStatus === "SUCCESS" || o.status === "Order Received" ? (
                                     <span className="inline-flex items-center gap-1 rounded-xl bg-blue-50 border border-blue-200 px-2.5 py-1 text-xs font-bold text-blue-900">
@@ -2195,32 +2079,21 @@ export default function Admin() {
                                     </span>
                                   )}
                                 </div>
-                              ) : o.screenshot ? (
-                                <div className="flex items-center gap-2.5">
-                                  <button
-                                    type="button"
-                                    onClick={() => setSelectedScreenshotOrder(o)}
-                                    className="inline-flex items-center gap-2 rounded-xl border border-clay/30 bg-[#fff8ed] p-1.5 pr-3 hover:bg-clay hover:text-white transition shadow-2xs group"
-                                  >
-                                    <img
-                                      src={o.screenshot}
-                                      alt="Proof"
-                                      className="h-8 w-8 rounded-lg object-cover"
-                                    />
-                                    <span className="font-bold text-clay group-hover:text-white">
-                                      View Payment Proof ↗
-                                    </span>
-                                  </button>
-                                  <span className="text-[10px] text-[#8a4e1d]">
-                                    ⏱ {getScreenshotExpiryInfo(o.createdAt, o.screenshotExpiresAt).timeLeftText}
+                              ) : o.paymentMethod === "PhonePe Gateway" ? (
+                                <div className="flex items-center gap-2 flex-wrap">
+                                  <span className="inline-flex items-center gap-1 rounded-xl bg-purple-50 border border-purple-200 px-2.5 py-1 text-xs font-bold text-purple-900">
+                                    ⚡ {o.paymentStatus === "SUCCESS" ? "PhonePe Verified ✓" : `PhonePe (${o.paymentStatus || "PENDING"})`}
                                   </span>
+                                  {o.transactionId && (
+                                    <span className="text-[10px] font-mono text-[#765442]">
+                                      ID: {o.transactionId}
+                                    </span>
+                                  )}
                                 </div>
-                              ) : o.screenshotExpired || getScreenshotExpiryInfo(o.createdAt, o.screenshotExpiresAt).isExpired ? (
-                                <span className="text-stone-500 bg-stone-100 px-2 py-0.5 rounded text-[11px]">
-                                  Screenshot Purged (3d limit)
-                                </span>
                               ) : (
-                                <span className="text-stone-500">No screenshot attached</span>
+                                <span className="text-stone-500">
+                                  {o.paymentStatus === "SUCCESS" ? "Payment Verified ✓" : "Direct Order"}
+                                </span>
                               )}
                             </div>
 
@@ -2325,19 +2198,14 @@ export default function Admin() {
                         </td>
                         <td className="p-3.5 font-black text-clay">₹{o.total}</td>
                         <td className="p-3.5 text-xs">
-                          {o.paymentMethod === "Cashfree Gateway" || (o.screenshot && o.screenshot.startsWith("CASHFREE_")) ? (
+                          {o.paymentMethod === "Cashfree Gateway" ? (
                             <span className="inline-flex items-center gap-1 rounded-lg bg-blue-50 text-blue-900 border border-blue-200 px-2 py-0.5 font-bold text-[11px]">
                               ⚡ Cashfree
                             </span>
-                          ) : o.screenshot ? (
-                            <button
-                              type="button"
-                              onClick={() => setSelectedScreenshotOrder(o)}
-                              className="inline-flex items-center gap-1.5 rounded-lg border border-clay/30 bg-[#fff8ed] px-2 py-1 text-[11px] font-bold text-clay hover:bg-clay hover:text-white transition"
-                            >
-                              <img src={o.screenshot} alt="" className="h-4 w-4 rounded object-cover" />
-                              <span>Proof ↗</span>
-                            </button>
+                          ) : o.paymentMethod === "PhonePe Gateway" ? (
+                            <span className="inline-flex items-center gap-1 rounded-lg bg-purple-50 text-purple-900 border border-purple-200 px-2 py-0.5 font-bold text-[11px]">
+                              ⚡ PhonePe
+                            </span>
                           ) : (
                             <span className="text-stone-400">—</span>
                           )}
@@ -2789,7 +2657,7 @@ export default function Admin() {
                 </h3>
               </div>
               <p className="mt-2 text-xs leading-relaxed text-[#765442]">
-                Customer orders are persisted in <b>Supabase PostgreSQL</b> and payment proof screenshots are saved in the <b>payment-proofs</b> bucket. Real-time updates push directly to this studio dashboard.
+                Customer orders, products, and store settings are persisted in <b>Supabase PostgreSQL</b> and synced directly to this studio dashboard.
               </p>
               <div className="mt-3 rounded-xl bg-emerald-50 p-3 border border-emerald-200 text-emerald-800 text-xs font-semibold flex items-center gap-2">
                 <span>✓ Zero-crash Cloudflare worker architecture active</span>
@@ -3575,113 +3443,7 @@ export default function Admin() {
       )}
 
       {/* ==================================================== */}
-      {/* 7. PAYMENT SCREENSHOT VIEWER MODAL                   */}
-      {/* ==================================================== */}
-      {selectedScreenshotOrder && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-2 sm:p-4 backdrop-blur-sm overflow-y-auto"
-          onClick={() => setSelectedScreenshotOrder(null)}
-        >
-          <div
-            className="relative flex max-h-[94vh] sm:max-h-[92vh] w-full max-w-3xl flex-col rounded-3xl bg-[#fff8ed] shadow-2xl border border-[#8a61483a] overflow-hidden my-auto"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-[#8a614820] bg-[#f5ede0] px-4 sm:px-6 py-3.5">
-              <div>
-                <h3 className="display text-base sm:text-xl text-ink font-bold">
-                  Payment Verification: {selectedScreenshotOrder.id}
-                </h3>
-                <p className="text-[11px] text-[#765442]">
-                  Customer: <b>{selectedScreenshotOrder.customer.name}</b> ({selectedScreenshotOrder.customer.phone}) · ₹{selectedScreenshotOrder.total}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedScreenshotOrder(null)}
-                className="flex h-8 w-8 items-center justify-center rounded-full bg-white text-base font-bold text-[#765442] hover:bg-clay hover:text-white"
-              >
-                ✕
-              </button>
-            </div>
-
-            <div className="bg-[#fff0db] px-4 sm:px-6 py-2 text-[11px] text-[#8a4e1d] border-b border-[#f0cca3]">
-              ⏱ <b>Retention Notice:</b> Screenshot automatically purged after 3 days.{" "}
-              <b>{getScreenshotExpiryInfo(selectedScreenshotOrder.createdAt, selectedScreenshotOrder.screenshotExpiresAt).timeLeftText}</b>.
-            </div>
-
-            <div className="flex-1 overflow-auto bg-[#2b1911] p-4 flex items-center justify-center min-h-[260px]">
-              {isSafePreviewImageUrl(selectedScreenshotOrder.screenshot) ? (
-                <img
-                  src={selectedScreenshotOrder.screenshot}
-                  alt="Payment Screenshot"
-                  className="max-h-[60vh] max-w-full rounded-xl object-contain shadow-2xl"
-                />
-              ) : (
-                <div className="text-center text-stone-300 p-8">
-                  <p className="font-bold">Screenshot Expired or Unavailable</p>
-                  <p className="text-xs text-stone-400 mt-1">This payment screenshot was automatically purged from cloud storage.</p>
-                </div>
-              )}
-            </div>
-
-            <div className="flex items-center justify-between gap-3 border-t border-[#8a614820] bg-[#f5ede0] px-4 sm:px-6 py-3">
-              <div className="flex items-center gap-2">
-                {isSafePreviewImageUrl(selectedScreenshotOrder.screenshot) && (
-                  <>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openScreenshotInNewWindow(
-                          selectedScreenshotOrder.screenshot!,
-                          selectedScreenshotOrder.id,
-                          selectedScreenshotOrder.customer.name
-                        )
-                      }
-                      className="rounded-xl border border-[#8a614830] bg-white px-3 py-1.5 text-xs font-bold text-clay hover:bg-clay hover:text-white"
-                    >
-                      Open in Tab ↗
-                    </button>
-                    <a
-                      href={selectedScreenshotOrder.screenshot}
-                      download={`payment-order-${selectedScreenshotOrder.id}.jpg`}
-                      rel="noopener noreferrer"
-                      className="rounded-xl bg-ink text-white px-3 py-1.5 text-xs font-bold hover:bg-clay"
-                    >
-                      Download ↓
-                    </a>
-                  </>
-                )}
-              </div>
-
-              <div className="flex items-center gap-2">
-                {selectedScreenshotOrder.screenshot && (
-                  <button
-                    type="button"
-                    onClick={async () => {
-                      if (confirm(`Delete screenshot for order ${selectedScreenshotOrder.id} early to save storage?`)) {
-                        await deleteScreenshotEarly(selectedScreenshotOrder.id);
-                      }
-                    }}
-                    className="rounded-xl border border-red-200 bg-red-50 text-red-700 px-3 py-1.5 text-xs font-bold hover:bg-red-600 hover:text-white"
-                  >
-                    Delete Early
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => setSelectedScreenshotOrder(null)}
-                  className="rounded-xl border border-[#8a614830] bg-white px-4 py-1.5 text-xs font-bold text-ink"
-                >
-                  Close
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ==================================================== */}
-      {/* 8. WHATSAPP MARKETING MODAL                          */}
+      {/* 7. WHATSAPP MARKETING MODAL                          */}
       {/* ==================================================== */}
       {marketingTarget && (
         <div

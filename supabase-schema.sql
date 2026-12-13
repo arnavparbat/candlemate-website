@@ -1,9 +1,9 @@
 -- ==============================================================================
--- 🕯️ CANDLEMATE STOREFRONT: HARDENED SUPABASE SCHEMA, RLS & PRIVATE STORAGE
+-- 🕯️ CANDLEMATE STOREFRONT: HARDENED SUPABASE SCHEMA & RLS
 -- ==============================================================================
 -- Run this script in your Supabase SQL Editor (https://supabase.com/dashboard).
 -- Server routes use SUPABASE_SERVICE_ROLE_KEY (server-only) so anon/public users
--- cannot read customer PII, tamper with orders, or overwrite catalog/receipts.
+-- cannot read customer PII, tamper with orders, or overwrite catalog/settings.
 
 -- 1. Orders Table
 create table if not exists public.orders (
@@ -22,9 +22,6 @@ create table if not exists public.orders (
   cashfree_payment_id text,
   paid_at timestamptz,
   tracking_token text,
-  screenshot text,
-  screenshot_expired boolean default false,
-  screenshot_expires_at timestamptz,
   created_at timestamptz not null default now()
 );
 
@@ -37,11 +34,16 @@ alter table public.orders add column if not exists cashfree_payment_id text;
 alter table public.orders add column if not exists paid_at timestamptz;
 alter table public.orders add column if not exists tracking_token text;
 
+-- Remove legacy screenshot payment columns
+alter table public.orders drop column if exists screenshot;
+alter table public.orders drop column if exists screenshot_expired;
+alter table public.orders drop column if exists screenshot_expires_at;
+
 create index if not exists idx_orders_created_at on public.orders (created_at desc);
 create index if not exists idx_orders_customer_phone on public.orders (customer_phone);
 create index if not exists idx_orders_phonepe_txn on public.orders (phonepe_transaction_id);
 
--- 2. Dedicated Products Table (replaces __SYSTEM_STORE_PRODUCTS__ hack in orders)
+-- 2. Dedicated Products Table
 create table if not exists public.products (
   id text primary key,
   name text not null,
@@ -60,7 +62,7 @@ create table if not exists public.products (
   updated_at timestamptz not null default now()
 );
 
--- 3. Dedicated Store Settings Table (categories, upi_id, admin_password_hash)
+-- 3. Dedicated Store Settings Table (categories, upi_id, admin_password_hash, session_version)
 create table if not exists public.store_settings (
   key text primary key,
   value jsonb not null,
@@ -72,14 +74,10 @@ alter table public.orders enable row level security;
 alter table public.products enable row level security;
 alter table public.store_settings enable row level security;
 
--- Drop legacy wide-open policies on orders
 drop policy if exists "Allow public order creation" on public.orders;
 drop policy if exists "Allow studio dashboard order reading" on public.orders;
 drop policy if exists "Allow studio dashboard order updates" on public.orders;
 drop policy if exists "Allow studio dashboard order deletion" on public.orders;
-
--- No anon/authenticated policies on public.orders or public.store_settings:
--- All reads/writes go exclusively through authenticated Next.js API routes using SUPABASE_SERVICE_ROLE_KEY.
 
 -- Products may be read publicly for catalog browsing; mutations are service-role only
 drop policy if exists "Allow public product catalog reading" on public.products;
@@ -89,53 +87,31 @@ create policy "Allow public product catalog reading"
   to anon, authenticated
   using (true);
 
--- 5. Private Storage Bucket for Payment Proofs
-insert into storage.buckets (id, name, public)
-values ('payment-proofs', 'payment-proofs', false)
-on conflict (id) do update set public = false;
-
+-- Clean up any legacy payment-proofs storage policies
 drop policy if exists "Allow public uploads of payment screenshots" on storage.objects;
 drop policy if exists "Allow public viewing of payment screenshots" on storage.objects;
 drop policy if exists "Allow studio deletion of payment screenshots" on storage.objects;
 
--- No anon/authenticated policies on storage.objects for 'payment-proofs':
--- Server routes upload, generate short-lived signed URLs for admin, and delete via service role.
-
--- 6. Scheduled PII, Pending-Order & Screenshot Retention Helper
+-- 5. Scheduled PII & Stale Pending-Order Retention Helper
 drop function if exists public.purge_expired_payment_proofs();
+drop function if exists public.purge_expired_orders();
 
-create or replace function public.purge_expired_payment_proofs()
-returns table(purged_paths text[])
+create or replace function public.purge_expired_orders()
+returns table(deleted_pending_count bigint, anonymized_count bigint)
 language plpgsql
 security definer
 set search_path = public, pg_temp
 as $$
 declare
-  paths text[];
+  v_deleted bigint := 0;
+  v_anonymized bigint := 0;
 begin
-  with expired as (
-    update public.orders
-    set screenshot = null,
-        screenshot_expired = true
-    where screenshot is not null
-      and screenshot not like 'CASHFREE_%'
-      and screenshot not like 'PHONEPE_%'
-      and (
-        (screenshot_expires_at is not null and screenshot_expires_at <= now())
-        or (screenshot_expires_at is null and created_at <= now() - interval '3 days')
-      )
-    returning screenshot as old_val
-  )
-  select array_agg(replace(old_val, 'storage:', ''))
-  into paths
-  from expired
-  where old_val like 'storage:%';
-
   -- Remove stale abandoned "Payment Pending" checkout rows older than 24 hours
   delete from public.orders
   where status = 'Payment Pending'
     and payment_status = 'PENDING'
     and created_at <= now() - interval '24 hours';
+  get diagnostics v_deleted = row_count;
 
   -- Anonymize customer PII on orders older than 180 days
   update public.orders
@@ -145,10 +121,11 @@ begin
       tracking_token = null
   where created_at <= now() - interval '180 days'
     and customer_address <> '[Purged per retention policy]';
+  get diagnostics v_anonymized = row_count;
 
-  return query select coalesce(paths, array[]::text[]);
+  return query select v_deleted, v_anonymized;
 end;
 $$;
 
-revoke all on function public.purge_expired_payment_proofs() from public, anon, authenticated;
-grant execute on function public.purge_expired_payment_proofs() to service_role;
+revoke all on function public.purge_expired_orders() from public, anon, authenticated;
+grant execute on function public.purge_expired_orders() to service_role;

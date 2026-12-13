@@ -1,8 +1,7 @@
 /**
  * Candlemate Dedicated Order Server (Hardened)
  *
- * Handles authenticated order forwarding, 3-day payment screenshot expiration,
- * and studio SSE notifications.
+ * Handles authenticated order forwarding and studio SSE notifications.
  *
  * Required env:
  *   ORDER_SERVER_SECRET=<strong-random-bearer-secret>
@@ -19,7 +18,6 @@ const url = require("url");
 const PORT = process.env.PORT || process.env.ORDER_SERVER_PORT || 4000;
 const DB_PATH =
   process.env.DATA_FILE_PATH || path.join(__dirname, "..", "data", "store.json");
-const THREE_DAYS_MS = 3 * 24 * 60 * 60 * 1000;
 const VALID_STATUSES = new Set([
   "Payment Pending",
   "Order Received",
@@ -74,11 +72,7 @@ function loadStore() {
     if (fs.existsSync(DB_PATH)) {
       const raw = fs.readFileSync(DB_PATH, "utf8");
       if (raw) {
-        const data = JSON.parse(raw);
-        if (pruneScreenshots(data)) {
-          saveStore(data);
-        }
-        return data;
+        return JSON.parse(raw);
       }
     }
   } catch (err) {
@@ -101,28 +95,6 @@ function saveStore(data) {
     console.error("[OrderServer] Error saving store:", err.message);
     return false;
   }
-}
-
-function pruneScreenshots(store) {
-  if (!store || !Array.isArray(store.orders)) return false;
-  let modified = false;
-  const now = Date.now();
-
-  for (const order of store.orders) {
-    if (order.screenshot) {
-      const createdTime = new Date(order.createdAt).getTime();
-      const expiresTime = order.screenshotExpiresAt
-        ? new Date(order.screenshotExpiresAt).getTime()
-        : createdTime + THREE_DAYS_MS;
-
-      if (now >= expiresTime) {
-        delete order.screenshot;
-        order.screenshotExpired = true;
-        modified = true;
-      }
-    }
-  }
-  return modified;
 }
 
 function broadcastToStudio(eventData) {
@@ -195,21 +167,6 @@ function parseJsonBody(req) {
     });
     req.on("error", reject);
   });
-}
-
-function isSafeScreenshotInput(val) {
-  if (typeof val !== "string" || !val.trim()) return false;
-  const trimmed = val.trim();
-  if (trimmed.length > 3 * 1024 * 1024) return false;
-  if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
-    return true;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
 }
 
 function sendJson(req, res, statusCode, data) {
@@ -323,16 +280,7 @@ const server = http.createServer(async (req, res) => {
       }
 
       const now = new Date();
-      const screenshotExpiresAt = new Date(now.getTime() + THREE_DAYS_MS).toISOString();
       const orderId = `CM-${crypto.randomBytes(10).toString("hex").toUpperCase()}`;
-
-      let validScreenshot;
-      if (body.screenshot !== undefined && body.screenshot !== null && body.screenshot !== "") {
-        if (!isSafeScreenshotInput(body.screenshot)) {
-          return sendJson(req, res, 400, { error: "Invalid payment screenshot format." });
-        }
-        validScreenshot = body.screenshot.trim();
-      }
 
       const newOrder = {
         id: orderId,
@@ -340,8 +288,6 @@ const server = http.createServer(async (req, res) => {
         items: verifiedItems,
         total: Number(total.toFixed(2)),
         status: "Order Received",
-        screenshot: validScreenshot,
-        screenshotExpiresAt: validScreenshot ? screenshotExpiresAt : undefined,
         createdAt: now.toISOString(),
       };
 
@@ -401,30 +347,6 @@ const server = http.createServer(async (req, res) => {
       const code = err.message === "Invalid JSON" || err.message === "Payload too large" ? 400 : 500;
       return sendJson(req, res, code, { error: code === 400 ? err.message : "Invalid request" });
     }
-  }
-
-  // Delete Screenshot Early
-  const screenshotMatch = pathname.match(/^\/api\/(?:admin\/)?orders\/([^/]+)\/screenshot$/);
-  if (screenshotMatch && method === "DELETE") {
-    const orderId = decodeURIComponent(screenshotMatch[1]);
-    const store = loadStore();
-    const order = store.orders.find((o) => o.id === orderId);
-
-    if (!order) {
-      return sendJson(req, res, 404, { error: "Order not found." });
-    }
-
-    delete order.screenshot;
-    order.screenshotExpired = true;
-    saveStore(store);
-
-    broadcastToStudio({
-      type: "SCREENSHOT_DELETED",
-      id: orderId,
-      timestamp: Date.now(),
-    });
-
-    return sendJson(req, res, 200, { success: true, message: "Screenshot deleted" });
   }
 
   // Payment Settings

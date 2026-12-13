@@ -9,7 +9,7 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set([
   "image/webp",
 ]);
 
-export const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024; // 2 MB
+export const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MB
 
 /**
  * Generates a cryptographically random Order ID (CM-XXXXXXXXXXXXXXXXXXXX, 80 bits).
@@ -61,15 +61,25 @@ export function getAppOrigin(): string {
 }
 
 /**
- * Verifies a Cloudflare Turnstile token when TURNSTILE_SECRET_KEY is configured.
- * Passes through if Turnstile is not yet configured in environment variables.
+ * Verifies a Cloudflare Turnstile token when Turnstile is enabled.
+ * In production, if NEXT_PUBLIC_TURNSTILE_SITE_KEY is configured (built into client JS)
+ * but TURNSTILE_SECRET_KEY is missing, log a warning and fail closed (return false)
+ * so bots cannot bypass verification. When neither key is configured, checkout proceeds normally.
  */
 export async function verifyTurnstileToken(
   token: unknown,
   remoteIp?: string
 ): Promise<boolean> {
   const secret = (process.env.TURNSTILE_SECRET_KEY || "").trim();
+  const siteKey = (process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "").trim();
+
   if (!secret) {
+    if (process.env.NODE_ENV === "production" && siteKey) {
+      console.warn(
+        "[Turnstile] NEXT_PUBLIC_TURNSTILE_SITE_KEY is set in production but TURNSTILE_SECRET_KEY is missing; failing closed."
+      );
+      return false;
+    }
     return true;
   }
 
@@ -162,7 +172,7 @@ export function detectImageFromBytes(
  */
 export function validateImageUpload(
   input: string,
-  maxBytes = MAX_SCREENSHOT_BYTES
+  maxBytes = MAX_IMAGE_BYTES
 ): { buffer: Buffer; mime: "image/jpeg" | "image/png" | "image/webp"; ext: "jpg" | "png" | "webp" } {
   if (typeof input !== "string" || !input.trim()) {
     throw new Error("Empty image payload.");
@@ -214,7 +224,7 @@ export function isSafeImageUrl(value: unknown): value is string {
 
   if (trimmed.startsWith("data:")) {
     try {
-      validateImageUpload(trimmed, MAX_SCREENSHOT_BYTES);
+      validateImageUpload(trimmed, MAX_IMAGE_BYTES);
       return true;
     } catch {
       return false;

@@ -76,7 +76,6 @@ async function verifyOrder(orderId: string, includeAdminDetails: boolean) {
   const cfPaymentId = successfulPayment?.cf_payment_id
     ? String(successfulPayment.cf_payment_id)
     : "";
-  const screenshotProof = `CASHFREE_AUTO_VERIFIED:${cfPaymentId || "PAID"}`;
 
   if (isPaid) {
     const wasPending =
@@ -94,7 +93,6 @@ async function verifyOrder(orderId: string, includeAdminDetails: boolean) {
         cashfreePaymentId: cfPaymentId || "CASHFREE_PAID",
         transactionId: cfPaymentId || "CASHFREE_PAID",
         paidAt,
-        screenshot: screenshotProof,
       });
     }
 
@@ -106,7 +104,6 @@ async function verifyOrder(orderId: string, includeAdminDetails: boolean) {
       matchedOrder.cashfreePaymentId = cfPaymentId || "CASHFREE_PAID";
       matchedOrder.transactionId = cfPaymentId || "CASHFREE_PAID";
       matchedOrder.paidAt = paidAt;
-      matchedOrder.screenshot = screenshotProof;
       if (!db.orders.some((o) => o.id === matchedOrder!.id)) {
         db.orders.unshift(matchedOrder);
       }

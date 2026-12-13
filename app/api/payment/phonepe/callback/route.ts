@@ -87,13 +87,11 @@ async function verifyAndApplyPhonePeStatus(order: Order): Promise<{
     const wasPending = order.paymentStatus !== "SUCCESS";
     const paidAt = order.paidAt || new Date().toISOString();
     const resolvedTxn = transactionId || order.transactionId || "PHONEPE-VERIFIED";
-    const screenshotProof = `PHONEPE_AUTO_VERIFIED:${resolvedTxn}`;
 
     order.status = "Order Received";
     order.paymentStatus = "SUCCESS";
     order.transactionId = resolvedTxn;
     order.paidAt = paidAt;
-    order.screenshot = screenshotProof;
 
     if (!db.orders.some((o) => o.id === order.id)) {
       db.orders.unshift(order);
@@ -107,7 +105,6 @@ async function verifyAndApplyPhonePeStatus(order: Order): Promise<{
         paymentMethod: "PhonePe Gateway",
         transactionId: resolvedTxn,
         paidAt,
-        screenshot: screenshotProof,
       });
     }
 

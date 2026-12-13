@@ -27,9 +27,6 @@ export type Order = {
   cashfreeOrderId?: string;
   cashfreePaymentId?: string;
   paidAt?: string;
-  screenshot?: string;
-  screenshotExpired?: boolean;
-  screenshotExpiresAt?: string;
   createdAt: string;
 };
 export type Store = {

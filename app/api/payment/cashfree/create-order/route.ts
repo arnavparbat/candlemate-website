@@ -52,7 +52,6 @@ export async function POST(req: Request) {
       status: "Payment Pending",
       paymentMethod: "Cashfree Gateway",
       paymentStatus: "PENDING",
-      screenshot: "CASHFREE_GATEWAY_PENDING",
       createdAt: now.toISOString(),
     };
 

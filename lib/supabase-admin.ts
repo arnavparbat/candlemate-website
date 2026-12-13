@@ -1,6 +1,5 @@
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { Order, Product } from "./types";
-import { validateImageUpload } from "./security";
 
 function cleanUrl(url?: string): string {
   if (!url) return "";
@@ -65,67 +64,8 @@ function mapOrderRow(row: any): Order {
     cashfreeOrderId: row.cashfree_order_id || undefined,
     cashfreePaymentId: row.cashfree_payment_id || undefined,
     paidAt: row.paid_at || undefined,
-    screenshot: row.screenshot || undefined,
-    screenshotExpired: Boolean(row.screenshot_expired),
-    screenshotExpiresAt: row.screenshot_expires_at || undefined,
     createdAt: row.created_at,
   };
-}
-
-/**
- * Validates and uploads a payment screenshot to the private 'payment-proofs' bucket.
- * Returns a storage pointer string (`storage:receipts/<id>.<ext>`).
- */
-export async function uploadScreenshotToSupabase(
-  orderId: string,
-  base64OrDataUrl: string
-): Promise<string | null> {
-  const admin = getSupabaseAdmin();
-  if (!admin) return null;
-
-  const { buffer, mime, ext } = validateImageUpload(base64OrDataUrl);
-  const safeOrderId = orderId.replace(/[^A-Za-z0-9_-]/g, "");
-  const filePath = `receipts/${safeOrderId}.${ext}`;
-
-  const { error } = await admin.storage
-    .from("payment-proofs")
-    .upload(filePath, buffer, {
-      contentType: mime,
-      upsert: false,
-    });
-
-  if (error) {
-    console.error("[Supabase Storage] Upload error:", error.message);
-    return null;
-  }
-
-  return `storage:${filePath}`;
-}
-
-/**
- * Generates a short-lived signed URL for an admin-only screenshot preview.
- */
-export async function resolveAdminScreenshotUrl(
-  storedValue?: string | null,
-  expiresInSeconds = 120
-): Promise<string | undefined> {
-  if (!storedValue) return undefined;
-  if (!storedValue.startsWith("storage:")) {
-    return storedValue;
-  }
-
-  const admin = getSupabaseAdmin();
-  if (!admin) return undefined;
-
-  const objectPath = storedValue.slice("storage:".length);
-  const { data, error } = await admin.storage
-    .from("payment-proofs")
-    .createSignedUrl(objectPath, expiresInSeconds);
-
-  if (error || !data?.signedUrl) {
-    return undefined;
-  }
-  return data.signedUrl;
 }
 
 export async function insertOrderToSupabase(
@@ -153,9 +93,6 @@ export async function insertOrderToSupabase(
         cashfree_payment_id: order.cashfreePaymentId || null,
         paid_at: order.paidAt || null,
         tracking_token: trackingToken || null,
-        screenshot: order.screenshot || null,
-        screenshot_expired: order.screenshotExpired || false,
-        screenshot_expires_at: order.screenshotExpiresAt || null,
         created_at: order.createdAt || new Date().toISOString(),
       },
     ]);
@@ -321,7 +258,6 @@ export async function updateOrderPaymentInSupabase(
     cashfreeOrderId?: string;
     cashfreePaymentId?: string;
     paidAt?: string;
-    screenshot?: string;
   }
 ): Promise<boolean> {
   const admin = getSupabaseAdmin();
@@ -337,7 +273,6 @@ export async function updateOrderPaymentInSupabase(
     if (patch.cashfreeOrderId !== undefined) updatePayload.cashfree_order_id = patch.cashfreeOrderId;
     if (patch.cashfreePaymentId !== undefined) updatePayload.cashfree_payment_id = patch.cashfreePaymentId;
     if (patch.paidAt !== undefined) updatePayload.paid_at = patch.paidAt;
-    if (patch.screenshot !== undefined) updatePayload.screenshot = patch.screenshot;
 
     const { error } = await admin.from("orders").update(updatePayload).eq("id", orderId);
     if (error) {
@@ -366,29 +301,6 @@ export async function updateOrderStatusInSupabase(
     }
     return true;
   } catch {
-    return false;
-  }
-}
-
-export async function deleteScreenshotFromSupabase(id: string): Promise<boolean> {
-  const admin = getSupabaseAdmin();
-  if (!admin) return false;
-
-  try {
-    await admin
-      .from("orders")
-      .update({ screenshot: null, screenshot_expired: true })
-      .eq("id", id);
-
-    const safeId = id.replace(/[^A-Za-z0-9_-]/g, "");
-    await admin.storage.from("payment-proofs").remove([
-      `receipts/${safeId}.jpg`,
-      `receipts/${safeId}.png`,
-      `receipts/${safeId}.webp`,
-    ]);
-    return true;
-  } catch (err: any) {
-    console.error("[Supabase DB] Error deleting screenshot:", err.message);
     return false;
   }
 }

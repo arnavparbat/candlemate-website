@@ -6,11 +6,10 @@ import {
   validateCustomerInput,
 } from "@/lib/security";
 import { buildVerifiedOrderItems } from "@/lib/settings";
-import { getStore, saveStore, SCREENSHOT_EXPIRY_MS } from "@/lib/store";
+import { getStore, saveStore } from "@/lib/store";
 import { notifyStudioNewOrder } from "@/lib/order-events";
 import {
   isSupabaseAdminConfigured,
-  uploadScreenshotToSupabase,
   insertOrderToSupabase,
 } from "@/lib/supabase-admin";
 import { Order } from "@/lib/types";
@@ -31,23 +30,6 @@ export async function POST(req: Request) {
     const orderId = generateOrderId();
     const trackingToken = generateTrackingToken();
     const now = new Date();
-    const screenshotExpiresAt = new Date(now.getTime() + SCREENSHOT_EXPIRY_MS).toISOString();
-
-    let finalScreenshot: string | undefined;
-    if (typeof body.screenshot === "string" && body.screenshot.trim()) {
-      if (isSupabaseAdminConfigured()) {
-        const storedPath = await uploadScreenshotToSupabase(orderId, body.screenshot);
-        if (!storedPath) {
-          return NextResponse.json({ error: "Invalid payment screenshot." }, { status: 400 });
-        }
-        finalScreenshot = storedPath;
-      } else {
-        return NextResponse.json(
-          { error: "Cloud storage is required for screenshot uploads." },
-          { status: 503 }
-        );
-      }
-    }
 
     const order: Order = {
       id: orderId,
@@ -59,8 +41,6 @@ export async function POST(req: Request) {
       items,
       total,
       status: "Order Received",
-      screenshot: finalScreenshot,
-      screenshotExpiresAt: finalScreenshot ? screenshotExpiresAt : undefined,
       createdAt: now.toISOString(),
     };
 
