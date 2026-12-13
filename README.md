@@ -1,6 +1,6 @@
 # Candlemate
 
-A warm, mobile-first handmade candle storefront with Cashfree/PhonePe checkout, Supabase persistence, and a real-time studio dashboard.
+A warm, mobile-first handmade candle storefront with Cashfree checkout, Supabase persistence, and a real-time studio dashboard.
 
 ## Starting the Project
 
@@ -11,7 +11,7 @@ A warm, mobile-first handmade candle storefront with Cashfree/PhonePe checkout, 
 
 ## Order & Studio Reach
 
-- **Checkout**: Online payment via Cashfree PG (and PhonePe PG) with server-side pricing and cryptographic webhook/callback verification.
+- **Checkout**: Online payment via Cashfree PG with server-side pricing and cryptographic webhook/callback verification.
 - **Studio Alerts**:
   - Authenticated `/admin` dashboard polls `/api/admin/orders` and streams `/api/orders/live` (SSE) to ring an audible chime and highlight new orders.
 - **WhatsApp Order Dispatch**: Customers on the checkout confirmation screen can tap a direct WhatsApp button to send the order summary to the studio maker.

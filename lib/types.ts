@@ -23,7 +23,6 @@ export type Order = {
   paymentMethod?: string;
   paymentStatus?: "PENDING" | "SUCCESS" | "FAILED";
   transactionId?: string;
-  phonepeTransactionId?: string;
   cashfreeOrderId?: string;
   cashfreePaymentId?: string;
   paidAt?: string;

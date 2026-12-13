@@ -16,7 +16,7 @@ import { Order } from "@/lib/types";
 
 /**
  * Manual order creation is strictly restricted to authenticated studio admins.
- * Public customer checkouts must go through verified Cashfree or PhonePe payment routes.
+ * Public customer checkouts must go through verified Cashfree payment routes.
  */
 export async function POST(req: Request) {
   const authError = await requireAdmin(req);

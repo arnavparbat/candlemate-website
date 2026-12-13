@@ -1943,8 +1943,6 @@ export default function Admin() {
                           <div className="mt-1 flex items-center gap-1.5 text-[11px]">
                             {o.paymentMethod === "Cashfree Gateway" ? (
                               <span className="text-blue-700 font-semibold">⚡ Cashfree Gateway</span>
-                            ) : o.paymentMethod === "PhonePe Gateway" ? (
-                              <span className="text-purple-700 font-semibold">⚡ PhonePe Gateway</span>
                             ) : (
                               <span className="text-stone-500">Standard Checkout</span>
                             )}
@@ -2079,17 +2077,6 @@ export default function Admin() {
                                     </span>
                                   )}
                                 </div>
-                              ) : o.paymentMethod === "PhonePe Gateway" ? (
-                                <div className="flex items-center gap-2 flex-wrap">
-                                  <span className="inline-flex items-center gap-1 rounded-xl bg-purple-50 border border-purple-200 px-2.5 py-1 text-xs font-bold text-purple-900">
-                                    ⚡ {o.paymentStatus === "SUCCESS" ? "PhonePe Verified ✓" : `PhonePe (${o.paymentStatus || "PENDING"})`}
-                                  </span>
-                                  {o.transactionId && (
-                                    <span className="text-[10px] font-mono text-[#765442]">
-                                      ID: {o.transactionId}
-                                    </span>
-                                  )}
-                                </div>
                               ) : (
                                 <span className="text-stone-500">
                                   {o.paymentStatus === "SUCCESS" ? "Payment Verified ✓" : "Direct Order"}
@@ -2201,10 +2188,6 @@ export default function Admin() {
                           {o.paymentMethod === "Cashfree Gateway" ? (
                             <span className="inline-flex items-center gap-1 rounded-lg bg-blue-50 text-blue-900 border border-blue-200 px-2 py-0.5 font-bold text-[11px]">
                               ⚡ Cashfree
-                            </span>
-                          ) : o.paymentMethod === "PhonePe Gateway" ? (
-                            <span className="inline-flex items-center gap-1 rounded-lg bg-purple-50 text-purple-900 border border-purple-200 px-2 py-0.5 font-bold text-[11px]">
-                              ⚡ PhonePe
                             </span>
                           ) : (
                             <span className="text-stone-400">—</span>

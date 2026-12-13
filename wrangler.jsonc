@@ -26,7 +26,7 @@
 	},
 	"vars": {
 		// Set APP_ORIGIN, SUPABASE_SERVICE_ROLE_KEY, SESSION_SECRET, ADMIN_PASSWORD_HASH,
-		// CASHFREE_APP_ID, CASHFREE_SECRET_KEY, PHONEPE_*, UPI_ID via `wrangler secret put` or `.dev.vars`
+		// CASHFREE_APP_ID, CASHFREE_SECRET_KEY, UPI_ID via `wrangler secret put` or `.dev.vars`
 		"NEXT_PUBLIC_SUPABASE_URL": "https://xttldmenzgqeprjnlzqt.supabase.co"
 	}
 }

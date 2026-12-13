@@ -60,7 +60,6 @@ function mapOrderRow(row: any): Order {
     paymentMethod: row.payment_method || undefined,
     paymentStatus: row.payment_status || undefined,
     transactionId: row.transaction_id || undefined,
-    phonepeTransactionId: row.phonepe_transaction_id || undefined,
     cashfreeOrderId: row.cashfree_order_id || undefined,
     cashfreePaymentId: row.cashfree_payment_id || undefined,
     paidAt: row.paid_at || undefined,
@@ -88,7 +87,6 @@ export async function insertOrderToSupabase(
         payment_method: order.paymentMethod || null,
         payment_status: order.paymentStatus || null,
         transaction_id: order.transactionId || null,
-        phonepe_transaction_id: order.phonepeTransactionId || null,
         cashfree_order_id: order.cashfreeOrderId || null,
         cashfree_payment_id: order.cashfreePaymentId || null,
         paid_at: order.paidAt || null,
@@ -145,26 +143,6 @@ export async function fetchOrderByIdFromSupabase(orderId: string): Promise<Order
       .select("*")
       .eq("id", orderId)
       .neq("status", "SYSTEM_INTERNAL")
-      .maybeSingle();
-
-    if (error || !data) return null;
-    return mapOrderRow(data);
-  } catch {
-    return null;
-  }
-}
-
-export async function fetchOrderByPhonePeTxnFromSupabase(
-  merchantTransactionId: string
-): Promise<Order | null> {
-  const admin = getSupabaseAdmin();
-  if (!admin) return null;
-
-  try {
-    const { data, error } = await admin
-      .from("orders")
-      .select("*")
-      .eq("phonepe_transaction_id", merchantTransactionId)
       .maybeSingle();
 
     if (error || !data) return null;

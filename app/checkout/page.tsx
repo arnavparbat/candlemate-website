@@ -50,7 +50,7 @@ export default function Checkout() {
     }
   }, []);
 
-  // iOS / Mobile app switch listener: when user returns from PhonePe/GPay to Safari
+  // iOS / Mobile app switch listener: when user returns from a UPI app to Safari
   useEffect(() => {
     function handleAppReturn() {
       if (

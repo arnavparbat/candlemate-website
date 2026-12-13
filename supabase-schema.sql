@@ -17,7 +17,6 @@ create table if not exists public.orders (
   payment_method text,
   payment_status text,
   transaction_id text,
-  phonepe_transaction_id text,
   cashfree_order_id text,
   cashfree_payment_id text,
   paid_at timestamptz,
@@ -28,20 +27,20 @@ create table if not exists public.orders (
 alter table public.orders add column if not exists payment_method text;
 alter table public.orders add column if not exists payment_status text;
 alter table public.orders add column if not exists transaction_id text;
-alter table public.orders add column if not exists phonepe_transaction_id text;
 alter table public.orders add column if not exists cashfree_order_id text;
 alter table public.orders add column if not exists cashfree_payment_id text;
 alter table public.orders add column if not exists paid_at timestamptz;
 alter table public.orders add column if not exists tracking_token text;
 
--- Remove legacy screenshot payment columns
+-- Remove legacy screenshot payment and PhonePe gateway columns/indexes
 alter table public.orders drop column if exists screenshot;
 alter table public.orders drop column if exists screenshot_expired;
 alter table public.orders drop column if exists screenshot_expires_at;
+drop index if exists public.idx_orders_phonepe_txn;
+alter table public.orders drop column if exists phonepe_transaction_id;
 
 create index if not exists idx_orders_created_at on public.orders (created_at desc);
 create index if not exists idx_orders_customer_phone on public.orders (customer_phone);
-create index if not exists idx_orders_phonepe_txn on public.orders (phonepe_transaction_id);
 
 -- 2. Dedicated Products Table
 create table if not exists public.products (
