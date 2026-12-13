@@ -7,7 +7,6 @@ A warm, mobile-first handmade candle storefront with Cashfree checkout, Supabase
 1. Copy `.env.example` to `.env.local` and configure your Supabase, Cashfree, `SESSION_SECRET`, and `ADMIN_PASSWORD_HASH` values.
 2. Run `npm install`.
 3. Start the Next.js storefront: `npm run dev`, then open `http://localhost:3000`.
-4. (Optional) Run the dedicated Order Server: `npm run server` (runs on `http://localhost:4000`).
 
 ## Order & Studio Reach
 

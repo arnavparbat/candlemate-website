@@ -15,7 +15,7 @@ import { Order } from "@/lib/types";
 
 export async function POST(req: Request) {
   const ip = getClientIp(req);
-  const limit = checkRateLimit(`cf_create:${ip}`, 15, 10 * 60 * 1000);
+  const limit = await checkRateLimit(`cf_create:${ip}`, 15, 10 * 60 * 1000);
   if (!limit.allowed) {
     return rateLimitResponse(limit.retryAfterSec);
   }

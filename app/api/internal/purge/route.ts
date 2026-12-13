@@ -7,7 +7,7 @@ export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
   const ip = getClientIp(req);
-  const limit = checkRateLimit(`internal_purge:${ip}`, 10, 60 * 1000);
+  const limit = await checkRateLimit(`internal_purge:${ip}`, 10, 60 * 1000);
   if (!limit.allowed) {
     return rateLimitResponse(limit.retryAfterSec);
   }

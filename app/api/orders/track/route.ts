@@ -12,7 +12,7 @@ async function handleTrack(
   rawToken: string
 ) {
   const ip = getClientIp(req);
-  const limit = checkRateLimit(`track:${ip}`, 20, 5 * 60 * 1000);
+  const limit = await checkRateLimit(`track:${ip}`, 20, 5 * 60 * 1000);
   if (!limit.allowed) {
     return rateLimitResponse(limit.retryAfterSec);
   }

@@ -7,7 +7,6 @@
     "build:worker": "opennextjs-cloudflare build",
     "cf-build": "opennextjs-cloudflare build",
     "dev": "next dev",
-    "server": "node server/order-server.js",
     "start": "next start",
     "lint": "next lint",
     "preview": "opennextjs-cloudflare build && opennextjs-cloudflare preview",
@@ -36,6 +35,7 @@
     "wrangler": "^4.131.0"
   },
   "overrides": {
-    "postcss": "$postcss"
+    "postcss": "$postcss",
+    "terser": "^5.51.4"
   }
 }

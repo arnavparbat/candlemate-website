@@ -15,7 +15,7 @@ export async function POST(req: Request) {
   if (authError) return authError;
 
   const ip = getClientIp(req);
-  const limit = checkRateLimit(`admin_chpw:${ip}`, 5, 15 * 60 * 1000);
+  const limit = await checkRateLimit(`admin_chpw:${ip}`, 5, 15 * 60 * 1000);
   if (!limit.allowed) {
     return rateLimitResponse(limit.retryAfterSec);
   }

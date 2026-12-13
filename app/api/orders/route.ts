@@ -54,21 +54,6 @@ export async function POST(req: Request) {
 
     notifyStudioNewOrder(order);
 
-    const externalServerUrl = process.env.ORDER_SERVER_URL;
-    const orderServerSecret = process.env.ORDER_SERVER_SECRET;
-    if (externalServerUrl && orderServerSecret) {
-      fetch(`${externalServerUrl.replace(/\/$/, "")}/api/orders`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${orderServerSecret}`,
-        },
-        body: JSON.stringify(order),
-      }).catch((err) => {
-        console.warn("Could not forward to external order server:", err.message);
-      });
-    }
-
     return NextResponse.json(order, { status: 201 });
   } catch (err: any) {
     const msg = err?.message || "Could not process order.";

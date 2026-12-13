@@ -1,0 +1,23 @@
+name: Daily Order & PII Retention Purge
+
+on:
+  schedule:
+    # Run daily at 03:17 UTC (08:47 IST)
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  purge:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger internal purge endpoint
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          if [ -z "$CRON_SECRET" ]; then
+            echo "CRON_SECRET repository secret is not configured."
+            exit 1
+          fi
+          curl -fsS -X POST \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "https://candlemate.horizonshopping3.workers.dev/api/internal/purge"

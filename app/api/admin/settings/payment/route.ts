@@ -27,22 +27,6 @@ export async function PUT(req: Request) {
       );
     }
 
-    // Server-only forwarding to dedicated order server with bearer auth
-    const externalServerUrl = process.env.ORDER_SERVER_URL;
-    const orderServerSecret = process.env.ORDER_SERVER_SECRET;
-    if (externalServerUrl && orderServerSecret) {
-      fetch(`${externalServerUrl.replace(/\/$/, "")}/api/admin/settings/payment`, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${orderServerSecret}`,
-        },
-        body: JSON.stringify({ upiId: cleanUpi }),
-      }).catch((err) => {
-        console.warn("Could not forward payment setting to order server:", err.message);
-      });
-    }
-
     return NextResponse.json({ upiId: cleanUpi });
   } catch (err: any) {
     console.error("[Admin Payment Settings Error]", err?.message || err);

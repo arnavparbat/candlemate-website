@@ -6,7 +6,7 @@ import { getAdminPasswordHash } from "@/lib/settings";
 
 export async function POST(req: Request) {
   const ip = getClientIp(req);
-  const limit = checkRateLimit(`admin_login:${ip}`, 8, 15 * 60 * 1000);
+  const limit = await checkRateLimit(`admin_login:${ip}`, 8, 15 * 60 * 1000);
   if (!limit.allowed) {
     return rateLimitResponse(limit.retryAfterSec);
   }

@@ -161,7 +161,7 @@ async function verifyOrder(orderId: string, includeAdminDetails: boolean) {
 
 export async function GET(req: Request) {
   const ip = getClientIp(req);
-  const ipLimit = checkRateLimit(`cf_verify_ip:${ip}`, 25, 5 * 60 * 1000);
+  const ipLimit = await checkRateLimit(`cf_verify_ip:${ip}`, 25, 5 * 60 * 1000);
   if (!ipLimit.allowed) return rateLimitResponse(ipLimit.retryAfterSec);
 
   try {
@@ -172,7 +172,7 @@ export async function GET(req: Request) {
       return NextResponse.json({ error: "orderId is required" }, { status: 400 });
     }
 
-    const orderLimit = checkRateLimit(`cf_verify_id:${orderId}`, 10, 60 * 1000);
+    const orderLimit = await checkRateLimit(`cf_verify_id:${orderId}`, 10, 60 * 1000);
     if (!orderLimit.allowed) return rateLimitResponse(orderLimit.retryAfterSec);
 
     const isAdmin = await isAdminAuthenticated(req);
@@ -186,7 +186,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   const ip = getClientIp(req);
-  const ipLimit = checkRateLimit(`cf_verify_ip:${ip}`, 25, 5 * 60 * 1000);
+  const ipLimit = await checkRateLimit(`cf_verify_ip:${ip}`, 25, 5 * 60 * 1000);
   if (!ipLimit.allowed) return rateLimitResponse(ipLimit.retryAfterSec);
 
   try {
@@ -197,7 +197,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "orderId is required" }, { status: 400 });
     }
 
-    const orderLimit = checkRateLimit(`cf_verify_id:${orderId}`, 10, 60 * 1000);
+    const orderLimit = await checkRateLimit(`cf_verify_id:${orderId}`, 10, 60 * 1000);
     if (!orderLimit.allowed) return rateLimitResponse(orderLimit.retryAfterSec);
 
     const isAdmin = await isAdminAuthenticated(req);

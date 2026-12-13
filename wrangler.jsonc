@@ -24,6 +24,12 @@
 		// see https://opennext.js.org/cloudflare/howtos/image
 		"binding": "IMAGES"
 	},
+	"kv_namespaces": [
+		{
+			"binding": "RATE_LIMIT_KV",
+			"id": "4b0da47f98ee4487bb9a71d631299727"
+		}
+	],
 	"vars": {
 		// Set APP_ORIGIN, SUPABASE_SERVICE_ROLE_KEY, SESSION_SECRET, ADMIN_PASSWORD_HASH,
 		// CASHFREE_APP_ID, CASHFREE_SECRET_KEY, UPI_ID via `wrangler secret put` or `.dev.vars`
