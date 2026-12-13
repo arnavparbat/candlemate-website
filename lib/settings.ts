@@ -11,10 +11,9 @@ import { Product } from "./types";
 
 /**
  * Resolves the authoritative admin bcrypt password hash:
- * 1. Supabase store_settings ("admin_password_hash")
+ * 1. Supabase store_settings ("admin_password_hash") — throws on DB failure (fail closed)
  * 2. Environment variable ADMIN_PASSWORD_HASH
- * 3. Environment variable ADMIN_PASSWORD (hashed if provided)
- * 4. Local store.json fallback (non-empty only)
+ * 3. Local development only: ADMIN_PASSWORD or store.json fallback
  */
 export async function getAdminPasswordHash(): Promise<string | null> {
   if (isSupabaseAdminConfigured()) {
@@ -29,14 +28,16 @@ export async function getAdminPasswordHash(): Promise<string | null> {
     return envHash;
   }
 
-  const envPlain = (process.env.ADMIN_PASSWORD || "").trim();
-  if (envPlain.length >= 8) {
-    return bcrypt.hash(envPlain, 10);
-  }
+  if (process.env.NODE_ENV !== "production") {
+    const envPlain = (process.env.ADMIN_PASSWORD || "").trim();
+    if (envPlain.length >= 8) {
+      return bcrypt.hash(envPlain, 10);
+    }
 
-  const localHash = getStore().settings?.adminPasswordHash || "";
-  if (localHash.startsWith("$2")) {
-    return localHash;
+    const localHash = getStore().settings?.adminPasswordHash || "";
+    if (localHash.startsWith("$2")) {
+      return localHash;
+    }
   }
 
   return null;

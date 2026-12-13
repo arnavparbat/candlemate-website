@@ -784,7 +784,7 @@ export default function Admin() {
       setIsLiveConnected(false);
     }
 
-    // 2. Heartbeat polling every 10 seconds
+    // 2. Heartbeat polling every 8 seconds (ensures reliable alerts across Cloudflare Workers isolates)
     const pollInterval = setInterval(() => {
       fetch("/api/admin/orders", { cache: "no-store" })
         .then((r) => (r.ok ? r.json() : null))
@@ -804,7 +804,7 @@ export default function Admin() {
           }
         })
         .catch(() => {});
-    }, 10000);
+    }, 8000);
 
     return () => {
       if (eventSource) eventSource.close();

@@ -73,9 +73,12 @@ function getStatusBadge(status: OrderStatus) {
 
 function TrackOrderContent() {
   const searchParams = useSearchParams();
-  const initialQuery = searchParams.get("id") || searchParams.get("phone") || searchParams.get("q") || "";
+  const initialId = searchParams.get("id") || searchParams.get("orderId") || searchParams.get("q") || "";
+  const initialLast4 = searchParams.get("last4") || "";
+  const initialToken = searchParams.get("token") || "";
 
-  const [query, setQuery] = useState(initialQuery);
+  const [orderIdInput, setOrderIdInput] = useState(initialId);
+  const [phoneLast4, setPhoneLast4] = useState(initialLast4);
   const [loading, setLoading] = useState(false);
   const [hasSearched, setHasSearched] = useState(false);
   const [searchType, setSearchType] = useState<"phone" | "order_id" | null>(null);
@@ -83,17 +86,24 @@ function TrackOrderContent() {
   const [error, setError] = useState("");
   const [phoneLast10, setPhoneLast10] = useState<string | null>(null);
 
-  // Auto-search if query was present in URL on first mount
+  // Auto-search if order ID + (last4 or tracking token) was present in URL on first mount
   useEffect(() => {
-    if (initialQuery.trim()) {
-      runSearch(initialQuery.trim());
+    if (initialId.trim() && (initialLast4.trim().length === 4 || initialToken.trim().length >= 16)) {
+      runSearch(initialId.trim(), initialLast4.trim(), initialToken.trim());
     }
-  }, [initialQuery]);
+  }, [initialId, initialLast4, initialToken]);
 
-  async function runSearch(searchTerm: string) {
-    const term = searchTerm.trim();
+  async function runSearch(searchId: string, last4 = phoneLast4, token = initialToken) {
+    const term = searchId.trim();
+    const cleanLast4 = last4.replace(/\D/g, "");
+    const cleanToken = token.trim();
+
     if (!term) {
-      setError("Please enter your 5-character Order ID or 10-digit mobile number.");
+      setError("Please enter your Order ID.");
+      return;
+    }
+    if (cleanLast4.length !== 4 && cleanToken.length < 16) {
+      setError("Please enter the last 4 digits of the phone number used at checkout.");
       return;
     }
 
@@ -102,7 +112,11 @@ function TrackOrderContent() {
     setHasSearched(true);
 
     try {
-      const res = await fetch(`/api/orders/track?q=${encodeURIComponent(term)}`);
+      const qs = new URLSearchParams({ id: term });
+      if (cleanLast4.length === 4) qs.set("last4", cleanLast4);
+      if (cleanToken.length >= 16) qs.set("token", cleanToken);
+
+      const res = await fetch(`/api/orders/track?${qs.toString()}`);
       const data = await res.json();
 
       if (!res.ok) {
@@ -124,17 +138,17 @@ function TrackOrderContent() {
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    runSearch(query);
+    runSearch(orderIdInput, phoneLast4, "");
   }
 
-  // Real-time detection feedback
-  const digitsOnly = query.replace(/\D/g, "");
-  const isPhone = digitsOnly.length >= 10;
-  const detectedType = isPhone
-    ? `📱 Phone Number (matching last 10 digits: ••••••${digitsOnly.slice(-10)})`
-    : query.trim().length > 0
-    ? `🧾 Order ID: ${query.trim().toUpperCase()}`
-    : null;
+  const detectedType =
+    orderIdInput.trim().length > 0
+      ? `🧾 Order ID: ${orderIdInput.trim().toUpperCase()}${
+          phoneLast4.replace(/\D/g, "").length === 4
+            ? ` · Phone ending ••••${phoneLast4.replace(/\D/g, "")}`
+            : ""
+        }`
+      : null;
 
   return (
     <div className="mx-auto max-w-4xl px-4 py-8 sm:py-14">
@@ -148,33 +162,34 @@ function TrackOrderContent() {
           Track your candle order
         </h1>
         <p className="mt-3 text-xs sm:text-base text-[#765442] leading-relaxed">
-          Enter your <b>Order ID</b> to see your specific order, or your <b>10-digit phone number</b> to view your complete order history.
+          Enter your <b>Order ID</b> and the <b>last 4 digits of your phone number</b> to view live studio progress.
         </p>
       </div>
 
       {/* Interactive Search Card */}
       <div className="paper mx-auto max-w-2xl rounded-3xl p-6 sm:p-8 shadow-warm">
         <form onSubmit={handleSubmit} className="space-y-4">
-          <div>
-            <label htmlFor="track-input" className="block text-xs font-bold uppercase tracking-wider text-clay mb-2">
-              Order ID or Mobile Number
-            </label>
-            <div className="relative flex flex-col sm:flex-row items-stretch gap-2.5">
-              <div className="relative flex-1">
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-end">
+            <div className="sm:col-span-6">
+              <label htmlFor="track-input" className="block text-xs font-bold uppercase tracking-wider text-clay mb-2">
+                Order ID
+              </label>
+              <div className="relative">
                 <input
                   id="track-input"
                   type="text"
-                  value={query}
-                  onChange={(e) => setQuery(e.target.value)}
-                  placeholder="e.g. CM-4TIO3 or 9876543210"
+                  value={orderIdInput}
+                  onChange={(e) => setOrderIdInput(e.target.value)}
+                  placeholder="e.g. CM-4F8A21C09D..."
                   className="w-full rounded-2xl border border-[#8a614835] bg-white px-4 py-3.5 text-sm sm:text-base text-ink placeholder:text-[#a5816c]/60 focus:border-clay focus:outline-hidden focus:ring-2 focus:ring-clay/20 transition shadow-inner"
                   autoFocus
                 />
-                {query && (
+                {orderIdInput && (
                   <button
                     type="button"
                     onClick={() => {
-                      setQuery("");
+                      setOrderIdInput("");
+                      setPhoneLast4("");
                       setOrders([]);
                       setHasSearched(false);
                       setError("");
@@ -185,10 +200,29 @@ function TrackOrderContent() {
                   </button>
                 )}
               </div>
+            </div>
+
+            <div className="sm:col-span-3">
+              <label htmlFor="track-last4" className="block text-xs font-bold uppercase tracking-wider text-clay mb-2">
+                Phone Last 4
+              </label>
+              <input
+                id="track-last4"
+                type="text"
+                inputMode="numeric"
+                maxLength={4}
+                value={phoneLast4}
+                onChange={(e) => setPhoneLast4(e.target.value.replace(/\D/g, "").slice(0, 4))}
+                placeholder="e.g. 2389"
+                className="w-full rounded-2xl border border-[#8a614835] bg-white px-4 py-3.5 text-sm sm:text-base text-ink placeholder:text-[#a5816c]/60 focus:border-clay focus:outline-hidden focus:ring-2 focus:ring-clay/20 transition shadow-inner"
+              />
+            </div>
+
+            <div className="sm:col-span-3">
               <button
                 type="submit"
-                disabled={loading || !query.trim()}
-                className="flex items-center justify-center gap-2 rounded-2xl bg-ink px-7 py-3.5 text-sm font-semibold text-cream hover:bg-clay disabled:opacity-50 transition shadow-sm cursor-pointer shrink-0"
+                disabled={loading || !orderIdInput.trim() || (phoneLast4.length !== 4 && initialToken.length < 16)}
+                className="w-full flex items-center justify-center gap-2 rounded-2xl bg-ink px-5 py-3.5 text-sm font-semibold text-cream hover:bg-clay disabled:opacity-50 transition shadow-sm cursor-pointer"
               >
                 {loading ? (
                   <>
@@ -204,7 +238,7 @@ function TrackOrderContent() {
                   </>
                 ) : (
                   <>
-                    <span>Track Order</span>
+                    <span>Track</span>
                     <span>→</span>
                   </>
                 )}
@@ -223,11 +257,11 @@ function TrackOrderContent() {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-2 border-t border-[#8a614812] text-[11px] text-[#765442]/80">
             <div className="flex items-center gap-1.5">
               <span className="h-1.5 w-1.5 rounded-full bg-clay" />
-              <span><b>Order ID:</b> Displays the single specified order</span>
+              <span><b>Order ID:</b> Found in your checkout confirmation</span>
             </div>
             <div className="flex items-center gap-1.5">
               <span className="h-1.5 w-1.5 rounded-full bg-clay" />
-              <span><b>Phone Number:</b> Displays all orders placed with your number</span>
+              <span><b>Phone Last 4:</b> Protects your order privacy</span>
             </div>
           </div>
         </form>
@@ -264,15 +298,12 @@ function TrackOrderContent() {
             </div>
             <h2 className="display text-2xl font-bold text-ink">No orders found</h2>
             <p className="mt-2 text-xs sm:text-sm text-[#765442] leading-relaxed">
-              We couldn’t find any orders matching <b>&ldquo;{query}&rdquo;</b>.
-              {isPhone
-                ? " Please check that your 10-digit number matches the phone provided during checkout."
-                : " Please verify your 5-character Order ID (e.g. CM-XXXXX)."}
+              We couldn’t find any order matching <b>&ldquo;{orderIdInput}&rdquo;</b>. Please check your Order ID and the last 4 digits of your phone number.
             </p>
             <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-3">
               <a
                 href={`https://api.whatsapp.com/send?phone=919552682389&text=${encodeURIComponent(
-                  `Hi Candlemate Studio! I placed an order with details "${query}" but cannot track it on your website. Could you please help me?`
+                  `Hi Candlemate Studio! I placed an order with ID "${orderIdInput}" but cannot track it on your website. Could you please help me?`
                 )}`}
                 target="_blank"
                 rel="noopener noreferrer"
@@ -282,7 +313,11 @@ function TrackOrderContent() {
               </a>
               <button
                 type="button"
-                onClick={() => setQuery("")}
+                onClick={() => {
+                  setOrderIdInput("");
+                  setPhoneLast4("");
+                  setHasSearched(false);
+                }}
                 className="rounded-full border border-[#8a614835] bg-white px-5 py-2.5 text-xs sm:text-sm font-semibold text-ink hover:bg-stone-50 transition w-full sm:w-auto"
               >
                 Try Another Search

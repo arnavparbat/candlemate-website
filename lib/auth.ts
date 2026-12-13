@@ -4,6 +4,7 @@ const SESSION_TTL_SECONDS = 60 * 60 * 12; // 12 hours
 
 declare global {
   var __candlemateDevSessionSecret: string | undefined;
+  var __candlemateDevSessionVersion: number | undefined;
 }
 
 export function getAdminCookieName(): string {
@@ -31,6 +32,99 @@ function getSessionSecret(): string | null {
     ).join("");
   }
   return globalThis.__candlemateDevSessionSecret;
+}
+
+function getSupabaseRestConfig(): { url: string; serviceKey: string } | null {
+  const url = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || "")
+    .trim()
+    .replace(/\/rest\/v1\/?$/, "")
+    .replace(/\/$/, "");
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || "").trim();
+  if (
+    !url ||
+    !url.startsWith("https://") ||
+    url.includes("your-project-id") ||
+    url.includes("placeholder") ||
+    serviceKey.length < 20 ||
+    serviceKey.includes("your-supabase")
+  ) {
+    return null;
+  }
+  return { url, serviceKey };
+}
+
+/**
+ * Fetches the authoritative admin session version from Supabase store_settings.
+ * Returns null if Supabase fails (fail closed) so stolen/revoked tokens cannot bypass auth.
+ */
+export async function getSessionVersion(): Promise<number | null> {
+  const sb = getSupabaseRestConfig();
+  if (!sb) {
+    return globalThis.__candlemateDevSessionVersion ?? 1;
+  }
+
+  try {
+    const res = await fetch(
+      `${sb.url}/rest/v1/store_settings?key=eq.session_version&select=value`,
+      {
+        method: "GET",
+        headers: {
+          apikey: sb.serviceKey,
+          Authorization: `Bearer ${sb.serviceKey}`,
+        },
+        cache: "no-store",
+      }
+    );
+
+    if (!res.ok) {
+      return null;
+    }
+
+    const rows = (await res.json()) as Array<{ value?: unknown }>;
+    if (!Array.isArray(rows) || rows.length === 0) {
+      return 1;
+    }
+
+    const ver = Number(rows[0]?.value);
+    return Number.isInteger(ver) && ver >= 1 ? ver : 1;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Increments the admin session version to immediately revoke all previously issued tokens.
+ */
+export async function bumpSessionVersion(): Promise<number | null> {
+  const current = (await getSessionVersion()) ?? 1;
+  const nextVer = current + 1;
+
+  const sb = getSupabaseRestConfig();
+  if (!sb) {
+    globalThis.__candlemateDevSessionVersion = nextVer;
+    return nextVer;
+  }
+
+  try {
+    const res = await fetch(`${sb.url}/rest/v1/store_settings`, {
+      method: "POST",
+      headers: {
+        apikey: sb.serviceKey,
+        Authorization: `Bearer ${sb.serviceKey}`,
+        "Content-Type": "application/json",
+        Prefer: "resolution=merge-duplicates",
+      },
+      body: JSON.stringify({
+        key: "session_version",
+        value: nextVer,
+        updated_at: new Date().toISOString(),
+      }),
+    });
+
+    return res.ok ? nextVer : null;
+  } catch {
+    return null;
+  }
 }
 
 function toBase64Url(bytes: Uint8Array): string {
@@ -70,16 +164,21 @@ export interface AdminSessionPayload {
   iat: number;
   exp: number;
   jti: string;
+  ver: number;
 }
 
 /**
- * Creates an HMAC-SHA256 signed admin session token.
- * Works in both Next.js Edge middleware and Node/Cloudflare Workers.
+ * Creates an HMAC-SHA256 signed admin session token bound to the current session version.
  */
 export async function createAdminSessionToken(): Promise<string> {
   const secret = getSessionSecret();
   if (!secret) {
     throw new Error("SESSION_SECRET (32+ characters) must be configured in production.");
+  }
+
+  const ver = await getSessionVersion();
+  if (ver === null) {
+    throw new Error("Could not resolve session version.");
   }
 
   const now = Math.floor(Date.now() / 1000);
@@ -92,6 +191,7 @@ export async function createAdminSessionToken(): Promise<string> {
     iat: now,
     exp: now + SESSION_TTL_SECONDS,
     jti,
+    ver,
   };
 
   const payloadB64 = toBase64Url(new TextEncoder().encode(JSON.stringify(payload)));
@@ -103,9 +203,11 @@ export async function createAdminSessionToken(): Promise<string> {
 }
 
 /**
- * Verifies an HMAC-SHA256 signed admin session token.
+ * Verifies an HMAC-SHA256 signed admin session token and checks active session_version.
  */
-export async function verifyAdminSessionToken(token?: string | null): Promise<AdminSessionPayload | null> {
+export async function verifyAdminSessionToken(
+  token?: string | null
+): Promise<AdminSessionPayload | null> {
   if (!token || typeof token !== "string") return null;
   const secret = getSessionSecret();
   if (!secret) return null;
@@ -137,8 +239,14 @@ export async function verifyAdminSessionToken(token?: string | null): Promise<Ad
       parsed.sub !== "admin" ||
       typeof parsed.exp !== "number" ||
       parsed.exp <= now ||
-      typeof parsed.jti !== "string"
+      typeof parsed.jti !== "string" ||
+      typeof parsed.ver !== "number"
     ) {
+      return null;
+    }
+
+    const activeVersion = await getSessionVersion();
+    if (activeVersion === null || parsed.ver !== activeVersion) {
       return null;
     }
 
@@ -149,12 +257,12 @@ export async function verifyAdminSessionToken(token?: string | null): Promise<Ad
 }
 
 export function extractAdminCookie(req: Request | NextRequest): string | null {
+  const isProd = process.env.NODE_ENV === "production";
+
   if ("cookies" in req && typeof req.cookies?.get === "function") {
-    return (
-      req.cookies.get("__Host-candlemate_admin")?.value ||
-      req.cookies.get("candlemate_admin")?.value ||
-      null
-    );
+    const hostCookie = req.cookies.get("__Host-candlemate_admin")?.value;
+    if (hostCookie) return hostCookie;
+    return isProd ? null : req.cookies.get("candlemate_admin")?.value || null;
   }
 
   const cookieHeader = req.headers.get("cookie") || "";
@@ -165,7 +273,10 @@ export function extractAdminCookie(req: Request | NextRequest): string | null {
     if (eqIdx === -1) continue;
     const name = part.slice(0, eqIdx).trim();
     const val = part.slice(eqIdx + 1).trim();
-    if (name === "__Host-candlemate_admin" || name === "candlemate_admin") {
+    if (name === "__Host-candlemate_admin") {
+      return decodeURIComponent(val);
+    }
+    if (!isProd && name === "candlemate_admin") {
       return decodeURIComponent(val);
     }
   }

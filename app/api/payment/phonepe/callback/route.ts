@@ -4,6 +4,7 @@ import {
   verifyCallbackChecksum,
   fetchPhonePeStatus,
 } from "@/lib/phonepe";
+import { checkRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit";
 import { getAppOrigin } from "@/lib/security";
 import { getStore, saveStore } from "@/lib/store";
 import {
@@ -133,6 +134,12 @@ async function verifyAndApplyPhonePeStatus(order: Order): Promise<{
 }
 
 export async function POST(req: Request) {
+  const ip = getClientIp(req);
+  const limit = checkRateLimit(`pp_cb_post:${ip}`, 30, 5 * 60 * 1000);
+  if (!limit.allowed) {
+    return rateLimitResponse(limit.retryAfterSec);
+  }
+
   const origin = getAppOrigin();
   const url = new URL(req.url);
   const queryOrderId = (url.searchParams.get("orderId") || "").trim();
@@ -209,9 +216,14 @@ export async function POST(req: Request) {
     let isSuccess = false;
     let transactionId = "";
     if (matchedOrder) {
-      const verified = await verifyAndApplyPhonePeStatus(matchedOrder);
-      isSuccess = verified.isSuccess;
-      transactionId = verified.transactionId;
+      if (matchedOrder.paymentStatus === "SUCCESS") {
+        isSuccess = true;
+        transactionId = matchedOrder.transactionId || "";
+      } else {
+        const verified = await verifyAndApplyPhonePeStatus(matchedOrder);
+        isSuccess = verified.isSuccess;
+        transactionId = verified.transactionId;
+      }
     }
 
     const targetOrderId = matchedOrder?.id || queryOrderId || "";
@@ -242,6 +254,12 @@ export async function POST(req: Request) {
 }
 
 export async function GET(req: Request) {
+  const ip = getClientIp(req);
+  const limit = checkRateLimit(`pp_cb_get:${ip}`, 30, 5 * 60 * 1000);
+  if (!limit.allowed) {
+    return rateLimitResponse(limit.retryAfterSec);
+  }
+
   const origin = getAppOrigin();
   const url = new URL(req.url);
   const orderId = (url.searchParams.get("orderId") || "").trim();

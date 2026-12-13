@@ -237,30 +237,37 @@ export async function fetchOrderByPhonePeTxnFromSupabase(
   }
 }
 
-export async function findOrdersForTrackingInSupabase(
-  query: string
-): Promise<{ type: "phone" | "order_id"; orders: Order[] } | null> {
+export async function findOrdersForTrackingInSupabase(params: {
+  orderId?: string;
+  phoneLast4?: string;
+  trackingToken?: string;
+  includeFullPii?: boolean;
+  rawPhoneQuery?: string;
+}): Promise<{ type: "phone" | "order_id"; orders: Order[] } | null> {
   const admin = getSupabaseAdmin();
   if (!admin) return null;
 
-  const trimmed = query.trim();
-  const digitsOnly = trimmed.replace(/\D/g, "");
+  // Admin-only phone history lookup
+  if (params.includeFullPii && params.rawPhoneQuery) {
+    const digitsOnly = params.rawPhoneQuery.replace(/\D/g, "");
+    if (digitsOnly.length >= 10) {
+      const last10 = digitsOnly.slice(-10);
+      const { data, error } = await admin
+        .from("orders")
+        .select("*")
+        .ilike("customer_phone", `%${last10}`)
+        .neq("status", "SYSTEM_INTERNAL")
+        .order("created_at", { ascending: false })
+        .limit(25);
 
-  if (digitsOnly.length >= 10) {
-    const last10 = digitsOnly.slice(-10);
-    const { data, error } = await admin
-      .from("orders")
-      .select("*")
-      .ilike("customer_phone", `%${last10}`)
-      .neq("status", "SYSTEM_INTERNAL")
-      .order("created_at", { ascending: false })
-      .limit(25);
-
-    if (error) return null;
-    return { type: "phone", orders: (data || []).map(mapOrderRow) };
+      if (error) return null;
+      return { type: "phone", orders: (data || []).map(mapOrderRow) };
+    }
   }
 
-  const cleanId = trimmed.toUpperCase();
+  const cleanId = (params.orderId || "").trim().toUpperCase();
+  if (!cleanId) return { type: "order_id", orders: [] };
+
   const candidates = cleanId.startsWith("CM-") ? [cleanId] : [cleanId, `CM-${cleanId}`];
   const { data, error } = await admin
     .from("orders")
@@ -269,8 +276,39 @@ export async function findOrdersForTrackingInSupabase(
     .neq("status", "SYSTEM_INTERNAL")
     .limit(1);
 
-  if (error) return null;
-  return { type: "order_id", orders: (data || []).map(mapOrderRow) };
+  if (error || !data || data.length === 0) {
+    return { type: "order_id", orders: [] };
+  }
+
+  const row = data[0];
+  if (!params.includeFullPii) {
+    const storedToken = typeof row.tracking_token === "string" ? row.tracking_token : "";
+    const providedToken = (params.trackingToken || "").trim();
+    const tokenMatch =
+      Boolean(storedToken) &&
+      Boolean(providedToken) &&
+      storedToken.length === providedToken.length &&
+      (() => {
+        let diff = 0;
+        for (let i = 0; i < storedToken.length; i++) {
+          diff |= storedToken.charCodeAt(i) ^ providedToken.charCodeAt(i);
+        }
+        return diff === 0;
+      })();
+
+    const phoneDigits = String(row.customer_phone || "").replace(/\D/g, "");
+    const providedLast4 = (params.phoneLast4 || "").replace(/\D/g, "");
+    const last4Match =
+      providedLast4.length === 4 &&
+      phoneDigits.length >= 4 &&
+      phoneDigits.slice(-4) === providedLast4;
+
+    if (!tokenMatch && !last4Match) {
+      return { type: "order_id", orders: [] };
+    }
+  }
+
+  return { type: "order_id", orders: [mapOrderRow(row)] };
 }
 
 export async function updateOrderPaymentInSupabase(
@@ -452,20 +490,20 @@ export async function getSettingFromSupabase<T = unknown>(key: string): Promise<
   const admin = getSupabaseAdmin();
   if (!admin) return null;
 
-  try {
-    const { data, error } = await admin
-      .from("store_settings")
-      .select("value")
-      .eq("key", key)
-      .maybeSingle();
+  const { data, error } = await admin
+    .from("store_settings")
+    .select("value")
+    .eq("key", key)
+    .maybeSingle();
 
-    if (!error && data && data.value !== undefined) {
-      return data.value as T;
-    }
-    return null;
-  } catch {
-    return null;
+  if (error) {
+    throw new Error(`Failed to read store_settings (${key}): ${error.message}`);
   }
+
+  if (data && data.value !== undefined) {
+    return data.value as T;
+  }
+  return null;
 }
 
 export async function saveSettingToSupabase(key: string, value: unknown): Promise<boolean> {

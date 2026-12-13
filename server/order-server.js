@@ -197,6 +197,21 @@ function parseJsonBody(req) {
   });
 }
 
+function isSafeScreenshotInput(val) {
+  if (typeof val !== "string" || !val.trim()) return false;
+  const trimmed = val.trim();
+  if (trimmed.length > 3 * 1024 * 1024) return false;
+  if (/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(trimmed)) {
+    return true;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 function sendJson(req, res, statusCode, data) {
   res.writeHead(statusCode, {
     "Content-Type": "application/json",
@@ -309,10 +324,15 @@ const server = http.createServer(async (req, res) => {
 
       const now = new Date();
       const screenshotExpiresAt = new Date(now.getTime() + THREE_DAYS_MS).toISOString();
-      const orderId =
-        typeof body.id === "string" && /^CM-[A-Z0-9_-]{4,24}$/.test(body.id)
-          ? body.id
-          : `CM-${crypto.randomBytes(6).toString("hex").toUpperCase()}`;
+      const orderId = `CM-${crypto.randomBytes(10).toString("hex").toUpperCase()}`;
+
+      let validScreenshot;
+      if (body.screenshot !== undefined && body.screenshot !== null && body.screenshot !== "") {
+        if (!isSafeScreenshotInput(body.screenshot)) {
+          return sendJson(req, res, 400, { error: "Invalid payment screenshot format." });
+        }
+        validScreenshot = body.screenshot.trim();
+      }
 
       const newOrder = {
         id: orderId,
@@ -320,8 +340,8 @@ const server = http.createServer(async (req, res) => {
         items: verifiedItems,
         total: Number(total.toFixed(2)),
         status: "Order Received",
-        screenshot: typeof body.screenshot === "string" ? body.screenshot : undefined,
-        screenshotExpiresAt: body.screenshot ? screenshotExpiresAt : undefined,
+        screenshot: validScreenshot,
+        screenshotExpiresAt: validScreenshot ? screenshotExpiresAt : undefined,
         createdAt: now.toISOString(),
       };
 
@@ -378,7 +398,8 @@ const server = http.createServer(async (req, res) => {
 
       return sendJson(req, res, 200, order);
     } catch (err) {
-      return sendJson(req, res, 400, { error: err.message || "Invalid request" });
+      const code = err.message === "Invalid JSON" || err.message === "Payload too large" ? 400 : 500;
+      return sendJson(req, res, code, { error: code === 400 ? err.message : "Invalid request" });
     }
   }
 
@@ -424,7 +445,8 @@ const server = http.createServer(async (req, res) => {
         saveStore(store);
         return sendJson(req, res, 200, { success: true, upiId: cleanUpi });
       } catch (err) {
-        return sendJson(req, res, 400, { error: err.message || "Invalid JSON" });
+        const code = err.message === "Invalid JSON" || err.message === "Payload too large" ? 400 : 500;
+        return sendJson(req, res, code, { error: code === 400 ? err.message : "Invalid request" });
       }
     }
   }

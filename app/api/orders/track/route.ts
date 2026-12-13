@@ -5,31 +5,61 @@ import { trackOrders } from "@/lib/track";
 
 export const dynamic = "force-dynamic";
 
-async function handleTrack(req: Request, rawQuery: string) {
+async function handleTrack(
+  req: Request,
+  rawId: string,
+  rawLast4: string,
+  rawToken: string
+) {
   const ip = getClientIp(req);
   const limit = checkRateLimit(`track:${ip}`, 20, 5 * 60 * 1000);
   if (!limit.allowed) {
     return rateLimitResponse(limit.retryAfterSec);
   }
 
-  const query = rawQuery.trim();
-  if (!query) {
+  const isAdmin = await isAdminAuthenticated(req);
+  const orderId = rawId.trim();
+  const phoneLast4 = rawLast4.replace(/\D/g, "");
+  const trackingToken = rawToken.trim();
+
+  if (!orderId) {
     return NextResponse.json(
-      { error: "Please provide an Order ID or 10-digit Phone Number." },
+      { error: "Please enter your Order ID." },
       { status: 400 }
     );
   }
 
-  const isAdmin = await isAdminAuthenticated(req);
-  const result = await trackOrders(query, isAdmin);
+  if (!isAdmin && phoneLast4.length !== 4 && trackingToken.length < 16) {
+    return NextResponse.json(
+      { error: "Please enter your Order ID and the last 4 digits of your phone number." },
+      { status: 400 }
+    );
+  }
+
+  const result = await trackOrders(
+    {
+      orderId,
+      phoneLast4,
+      trackingToken,
+      query: orderId,
+    },
+    isAdmin
+  );
   return NextResponse.json(result);
 }
 
 export async function GET(req: Request) {
   try {
     const { searchParams } = new URL(req.url);
-    const query = searchParams.get("q") || searchParams.get("id") || searchParams.get("phone") || "";
-    return await handleTrack(req, query);
+    const id =
+      searchParams.get("id") ||
+      searchParams.get("orderId") ||
+      searchParams.get("q") ||
+      searchParams.get("phone") ||
+      "";
+    const last4 = searchParams.get("last4") || searchParams.get("phoneLast4") || "";
+    const token = searchParams.get("token") || searchParams.get("trackingToken") || "";
+    return await handleTrack(req, id, last4, token);
   } catch (err: any) {
     console.error("Order tracking API error:", err);
     return NextResponse.json(
@@ -42,8 +72,10 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   try {
     const body = await req.json().catch(() => ({}));
-    const query = String(body.query || body.id || body.phone || "");
-    return await handleTrack(req, query);
+    const id = String(body.id || body.orderId || body.query || body.phone || "");
+    const last4 = String(body.last4 || body.phoneLast4 || "");
+    const token = String(body.token || body.trackingToken || "");
+    return await handleTrack(req, id, last4, token);
   } catch (err: any) {
     console.error("Order tracking API error:", err);
     return NextResponse.json(

@@ -12,10 +12,10 @@ const ALLOWED_IMAGE_MIME_TYPES = new Set([
 export const MAX_SCREENSHOT_BYTES = 2 * 1024 * 1024; // 2 MB
 
 /**
- * Generates a cryptographically random Order ID (CM-XXXXXXXXXX, 64+ bits).
+ * Generates a cryptographically random Order ID (CM-XXXXXXXXXXXXXXXXXXXX, 80 bits).
  */
 export function generateOrderId(): string {
-  const bytes = new Uint8Array(6);
+  const bytes = new Uint8Array(10);
   crypto.getRandomValues(bytes);
   const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0"))
     .join("")
@@ -58,6 +58,43 @@ export function getAppOrigin(): string {
   }
 
   throw new Error("APP_ORIGIN (or NEXT_PUBLIC_BASE_URL) must be configured in production.");
+}
+
+/**
+ * Verifies a Cloudflare Turnstile token when TURNSTILE_SECRET_KEY is configured.
+ * Passes through if Turnstile is not yet configured in environment variables.
+ */
+export async function verifyTurnstileToken(
+  token: unknown,
+  remoteIp?: string
+): Promise<boolean> {
+  const secret = (process.env.TURNSTILE_SECRET_KEY || "").trim();
+  if (!secret) {
+    return true;
+  }
+
+  if (typeof token !== "string" || !token.trim()) {
+    return false;
+  }
+
+  try {
+    const body = new URLSearchParams({
+      secret,
+      response: token.trim(),
+      ...(remoteIp && remoteIp !== "unknown" ? { remoteip: remoteIp } : {}),
+    });
+
+    const res = await fetch("https://challenges.cloudflare.com/turnstile/v0/siteverify", {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: body.toString(),
+    });
+    if (!res.ok) return false;
+    const data = (await res.json()) as { success?: boolean };
+    return Boolean(data?.success);
+  } catch {
+    return false;
+  }
 }
 
 /**

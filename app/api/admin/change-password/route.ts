@@ -1,6 +1,12 @@
 import bcrypt from "bcryptjs";
 import { NextResponse } from "next/server";
-import { requireAdmin } from "@/lib/auth";
+import {
+  bumpSessionVersion,
+  createAdminSessionToken,
+  getAdminCookieName,
+  getAdminCookieOptions,
+  requireAdmin,
+} from "@/lib/auth";
 import { checkRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit";
 import { getAdminPasswordHash, persistAdminPasswordHash } from "@/lib/settings";
 
@@ -19,7 +25,16 @@ export async function POST(req: Request) {
     const currentPassword = typeof body?.currentPassword === "string" ? body.currentPassword : "";
     const newPassword = typeof body?.newPassword === "string" ? body.newPassword : "";
 
-    const existingHash = await getAdminPasswordHash();
+    let existingHash: string | null = null;
+    try {
+      existingHash = await getAdminPasswordHash();
+    } catch {
+      return NextResponse.json(
+        { error: "Authentication service unavailable." },
+        { status: 503 }
+      );
+    }
+
     if (!existingHash) {
       return NextResponse.json({ error: "Admin password is not configured." }, { status: 503 });
     }
@@ -48,7 +63,12 @@ export async function POST(req: Request) {
       );
     }
 
-    return NextResponse.json({ ok: true });
+    // Revoke all previous sessions and issue a fresh cookie for the current admin
+    await bumpSessionVersion();
+    const newToken = await createAdminSessionToken();
+    const res = NextResponse.json({ ok: true });
+    res.cookies.set(getAdminCookieName(), newToken, getAdminCookieOptions());
+    return res;
   } catch (err: any) {
     console.error("[Admin Change Password Error]", err?.message || err);
     return NextResponse.json({ error: "Could not update password." }, { status: 500 });

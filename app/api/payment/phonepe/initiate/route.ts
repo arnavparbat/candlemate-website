@@ -6,6 +6,7 @@ import {
   generateTrackingToken,
   getAppOrigin,
   validateCustomerInput,
+  verifyTurnstileToken,
 } from "@/lib/security";
 import { buildVerifiedOrderItems } from "@/lib/settings";
 import { getStore, saveStore } from "@/lib/store";
@@ -21,6 +22,14 @@ export async function POST(req: Request) {
 
   try {
     const body = await req.json();
+    const turnstileOk = await verifyTurnstileToken(body.turnstileToken, ip);
+    if (!turnstileOk) {
+      return NextResponse.json(
+        { error: "Security verification failed. Please complete the check and try again." },
+        { status: 400 }
+      );
+    }
+
     const customer = validateCustomerInput(body.customer);
     const { items, total } = await buildVerifiedOrderItems(body.items);
 
@@ -77,6 +86,7 @@ export async function POST(req: Request) {
       return NextResponse.json({
         success: true,
         orderId,
+        trackingToken,
         merchantTransactionId,
         redirectUrl: phonepeRes.data.instrumentResponse.redirectInfo.url,
       });
@@ -91,6 +101,9 @@ export async function POST(req: Request) {
     const msg = err?.message || "Internal server error initiating payment.";
     const status = /enter a|bag is empty|invalid|sold out|maximum/i.test(msg) ? 400 : 500;
     if (status === 500) console.error("[PhonePe Initiate] Server exception:", err);
-    return NextResponse.json({ error: msg }, { status });
+    return NextResponse.json(
+      { error: status === 400 ? msg : "Failed to initiate payment. Please try again." },
+      { status }
+    );
   }
 }

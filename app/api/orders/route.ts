@@ -96,6 +96,9 @@ export async function POST(req: Request) {
       ? 400
       : 500;
     if (status === 500) console.error("[Admin Order Create Error]", err);
-    return NextResponse.json({ error: msg }, { status });
+    return NextResponse.json(
+      { error: status === 400 ? msg : "Could not process order." },
+      { status }
+    );
   }
 }

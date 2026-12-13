@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { isAdminAuthenticated } from "@/lib/auth";
 import { getCashfreeOrder, getCashfreeOrderPayments } from "@/lib/cashfree";
+import { checkRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit";
 import { getStore, saveStore } from "@/lib/store";
 import {
   isSupabaseAdminConfigured,
@@ -31,9 +32,6 @@ async function verifyOrder(orderId: string, includeAdminDetails: boolean) {
     return { success: false, error: "Invalid orderId parameter." };
   }
 
-  const cfOrder = await getCashfreeOrder(orderId);
-  const payments = await getCashfreeOrderPayments(orderId);
-
   const db = getStore();
   let matchedOrder: Order | undefined = db.orders.find((o) => o.id === orderId);
 
@@ -41,6 +39,23 @@ async function verifyOrder(orderId: string, includeAdminDetails: boolean) {
     const sbOrder = await fetchOrderByIdFromSupabase(orderId);
     if (sbOrder) matchedOrder = sbOrder;
   }
+
+  // Short-circuit if order is already confirmed paid (prevents redundant gateway API calls)
+  if (matchedOrder && matchedOrder.paymentStatus === "SUCCESS") {
+    const summary = toPublicSummary(matchedOrder);
+    return {
+      success: true,
+      verified: true,
+      status: "PAID",
+      orderId,
+      paymentId: matchedOrder.cashfreePaymentId || matchedOrder.transactionId || "CASHFREE_PAID",
+      summary,
+      ...(includeAdminDetails ? { order: matchedOrder } : {}),
+    };
+  }
+
+  const cfOrder = await getCashfreeOrder(orderId);
+  const payments = await getCashfreeOrderPayments(orderId);
 
   const successfulPayment = payments.find((p) => p.payment_status === "SUCCESS");
   const statusPaid = cfOrder.order_status === "PAID" || Boolean(successfulPayment);
@@ -148,6 +163,10 @@ async function verifyOrder(orderId: string, includeAdminDetails: boolean) {
 }
 
 export async function GET(req: Request) {
+  const ip = getClientIp(req);
+  const ipLimit = checkRateLimit(`cf_verify_ip:${ip}`, 25, 5 * 60 * 1000);
+  if (!ipLimit.allowed) return rateLimitResponse(ipLimit.retryAfterSec);
+
   try {
     const url = new URL(req.url);
     const orderId = (url.searchParams.get("orderId") || url.searchParams.get("order_id") || "").trim();
@@ -155,6 +174,9 @@ export async function GET(req: Request) {
     if (!orderId) {
       return NextResponse.json({ error: "orderId is required" }, { status: 400 });
     }
+
+    const orderLimit = checkRateLimit(`cf_verify_id:${orderId}`, 10, 60 * 1000);
+    if (!orderLimit.allowed) return rateLimitResponse(orderLimit.retryAfterSec);
 
     const isAdmin = await isAdminAuthenticated(req);
     const result = await verifyOrder(orderId, isAdmin);
@@ -166,6 +188,10 @@ export async function GET(req: Request) {
 }
 
 export async function POST(req: Request) {
+  const ip = getClientIp(req);
+  const ipLimit = checkRateLimit(`cf_verify_ip:${ip}`, 25, 5 * 60 * 1000);
+  if (!ipLimit.allowed) return rateLimitResponse(ipLimit.retryAfterSec);
+
   try {
     const body = await req.json().catch(() => ({}));
     const orderId = String(body.orderId || body.order_id || "").trim();
@@ -173,6 +199,9 @@ export async function POST(req: Request) {
     if (!orderId) {
       return NextResponse.json({ error: "orderId is required" }, { status: 400 });
     }
+
+    const orderLimit = checkRateLimit(`cf_verify_id:${orderId}`, 10, 60 * 1000);
+    if (!orderLimit.allowed) return rateLimitResponse(orderLimit.retryAfterSec);
 
     const isAdmin = await isAdminAuthenticated(req);
     const result = await verifyOrder(orderId, isAdmin);

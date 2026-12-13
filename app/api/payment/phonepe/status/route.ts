@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { isAdminAuthenticated } from "@/lib/auth";
+import { checkRateLimit, getClientIp, rateLimitResponse } from "@/lib/rate-limit";
 import { getStore, saveStore } from "@/lib/store";
 import { fetchPhonePeStatus } from "@/lib/phonepe";
 import {
@@ -10,12 +11,19 @@ import {
 import { notifyStudioNewOrder } from "@/lib/order-events";
 
 export async function GET(req: Request) {
+  const ip = getClientIp(req);
+  const ipLimit = checkRateLimit(`pp_status_ip:${ip}`, 25, 5 * 60 * 1000);
+  if (!ipLimit.allowed) return rateLimitResponse(ipLimit.retryAfterSec);
+
   const url = new URL(req.url);
   const orderId = (url.searchParams.get("orderId") || "").trim();
 
   if (!orderId || !/^CM-[A-Za-z0-9_-]{4,24}$/.test(orderId)) {
     return NextResponse.json({ error: "Invalid orderId" }, { status: 400 });
   }
+
+  const orderLimit = checkRateLimit(`pp_status_id:${orderId}`, 10, 60 * 1000);
+  if (!orderLimit.allowed) return rateLimitResponse(orderLimit.retryAfterSec);
 
   const db = getStore();
   let order = db.orders.find((o) => o.id === orderId);

@@ -49,16 +49,6 @@ export async function POST(req: Request) {
       return NextResponse.json({ received: true, note: "No order_id in payload" });
     }
 
-    // Confirm ground truth directly via Cashfree PG API
-    const cfOrder = await getCashfreeOrder(orderId);
-    const payments = await getCashfreeOrderPayments(orderId);
-    const successfulPayment = payments.find((p) => p.payment_status === "SUCCESS");
-    const isGatewayPaid = cfOrder.order_status === "PAID" || Boolean(successfulPayment);
-
-    if (!isGatewayPaid) {
-      return NextResponse.json({ status: "OK", received: true, verified: false });
-    }
-
     const db = getStore();
     let matchedOrder = db.orders.find((o) => o.id === orderId);
     if (!matchedOrder && isSupabaseAdminConfigured()) {
@@ -71,6 +61,21 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Order not found" }, { status: 404 });
     }
 
+    // Idempotent early exit before calling Cashfree API again
+    if (matchedOrder.paymentStatus === "SUCCESS" && matchedOrder.status !== "Payment Pending") {
+      return NextResponse.json({ status: "OK", received: true, alreadyProcessed: true });
+    }
+
+    // Confirm ground truth directly via Cashfree PG API
+    const cfOrder = await getCashfreeOrder(orderId);
+    const payments = await getCashfreeOrderPayments(orderId);
+    const successfulPayment = payments.find((p) => p.payment_status === "SUCCESS");
+    const isGatewayPaid = cfOrder.order_status === "PAID" || Boolean(successfulPayment);
+
+    if (!isGatewayPaid) {
+      return NextResponse.json({ status: "OK", received: true, verified: false });
+    }
+
     // Verify currency & amount match stored order total
     const currencyOk = (cfOrder.order_currency || "INR").toUpperCase() === "INR";
     const paidAmount = Number(
@@ -81,11 +86,6 @@ export async function POST(req: Request) {
         `[Cashfree Webhook] Amount/currency mismatch for ${orderId}: expected ${matchedOrder.total} INR, got ${paidAmount} ${cfOrder.order_currency}`
       );
       return NextResponse.json({ error: "Order amount mismatch" }, { status: 400 });
-    }
-
-    // Idempotent update
-    if (matchedOrder.paymentStatus === "SUCCESS" && matchedOrder.status !== "Payment Pending") {
-      return NextResponse.json({ status: "OK", received: true, alreadyProcessed: true });
     }
 
     const cfPaymentId = successfulPayment?.cf_payment_id

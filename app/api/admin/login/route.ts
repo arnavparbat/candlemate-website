@@ -18,7 +18,17 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Incorrect password" }, { status: 401 });
     }
 
-    const hash = await getAdminPasswordHash();
+    let hash: string | null = null;
+    try {
+      hash = await getAdminPasswordHash();
+    } catch (err: any) {
+      console.error("[Admin Login] Store settings lookup failed:", err?.message || err);
+      return NextResponse.json(
+        { error: "Authentication service temporarily unavailable." },
+        { status: 503 }
+      );
+    }
+
     if (!hash) {
       console.error("[Admin Login] No admin password hash configured.");
       return NextResponse.json(

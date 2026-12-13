@@ -101,23 +101,41 @@ drop policy if exists "Allow studio deletion of payment screenshots" on storage.
 -- No anon/authenticated policies on storage.objects for 'payment-proofs':
 -- Server routes upload, generate short-lived signed URLs for admin, and delete via service role.
 
--- 6. Scheduled PII & Screenshot Retention Helper (run via pg_cron or scheduled Worker)
+-- 6. Scheduled PII, Pending-Order & Screenshot Retention Helper
+drop function if exists public.purge_expired_payment_proofs();
+
 create or replace function public.purge_expired_payment_proofs()
-returns void
+returns table(purged_paths text[])
 language plpgsql
 security definer
+set search_path = public, pg_temp
 as $$
+declare
+  paths text[];
 begin
-  update public.orders
-  set screenshot = null,
-      screenshot_expired = true
-  where screenshot is not null
-    and screenshot not like 'CASHFREE_%'
-    and screenshot not like 'PHONEPE_%'
-    and (
-      (screenshot_expires_at is not null and screenshot_expires_at <= now())
-      or (screenshot_expires_at is null and created_at <= now() - interval '3 days')
-    );
+  with expired as (
+    update public.orders
+    set screenshot = null,
+        screenshot_expired = true
+    where screenshot is not null
+      and screenshot not like 'CASHFREE_%'
+      and screenshot not like 'PHONEPE_%'
+      and (
+        (screenshot_expires_at is not null and screenshot_expires_at <= now())
+        or (screenshot_expires_at is null and created_at <= now() - interval '3 days')
+      )
+    returning screenshot as old_val
+  )
+  select array_agg(replace(old_val, 'storage:', ''))
+  into paths
+  from expired
+  where old_val like 'storage:%';
+
+  -- Remove stale abandoned "Payment Pending" checkout rows older than 24 hours
+  delete from public.orders
+  where status = 'Payment Pending'
+    and payment_status = 'PENDING'
+    and created_at <= now() - interval '24 hours';
 
   -- Anonymize customer PII on orders older than 180 days
   update public.orders
@@ -127,5 +145,10 @@ begin
       tracking_token = null
   where created_at <= now() - interval '180 days'
     and customer_address <> '[Purged per retention policy]';
+
+  return query select coalesce(paths, array[]::text[]);
 end;
 $$;
+
+revoke all on function public.purge_expired_payment_proofs() from public, anon, authenticated;
+grant execute on function public.purge_expired_payment_proofs() to service_role;

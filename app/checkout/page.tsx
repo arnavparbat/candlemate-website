@@ -5,7 +5,8 @@ import { useCart } from "@/components/cart-context";
 import { Candle, CandleStage } from "@/components/candle";
 import { FormEvent, useEffect, useState, useRef } from "react";
 import Link from "next/link";
-import Script from "next/script";
+
+const TURNSTILE_SITE_KEY = process.env.NEXT_PUBLIC_TURNSTILE_SITE_KEY || "";
 
 type Phase = "details" | "pay" | "burning" | "done";
 
@@ -30,6 +31,10 @@ export default function Checkout() {
   const [cashfreeLoading, setCashfreeLoading] = useState(false);
   const [cashfreeError, setCashfreeError] = useState("");
   const [lastCashfreeOrderId, setLastCashfreeOrderId] = useState<string>("");
+  const [trackingToken, setTrackingToken] = useState<string>("");
+  const [turnstileToken, setTurnstileToken] = useState<string>("");
+  const turnstileContainerRef = useRef<HTMLDivElement | null>(null);
+  const turnstileWidgetIdRef = useRef<string | null>(null);
   const pendingOrderIdRef = useRef<string>("");
 
   useEffect(() => {
@@ -69,6 +74,58 @@ export default function Checkout() {
     };
   }, [phase]);
 
+  function getPageNonce(): string | undefined {
+    if (typeof document === "undefined") return undefined;
+    return (
+      document.querySelector("script[nonce]")?.getAttribute("nonce") || undefined
+    );
+  }
+
+  useEffect(() => {
+    if (!TURNSTILE_SITE_KEY || phase !== "pay" || typeof window === "undefined") return;
+
+    let cancelled = false;
+    const renderWidget = () => {
+      if (cancelled || !turnstileContainerRef.current || !(window as any).turnstile) return;
+      if (turnstileWidgetIdRef.current !== null) return;
+      turnstileWidgetIdRef.current = (window as any).turnstile.render(
+        turnstileContainerRef.current,
+        {
+          sitekey: TURNSTILE_SITE_KEY,
+          callback: (token: string) => setTurnstileToken(token),
+          "expired-callback": () => setTurnstileToken(""),
+          "error-callback": () => setTurnstileToken(""),
+        }
+      );
+    };
+
+    if ((window as any).turnstile) {
+      renderWidget();
+    } else if (!document.getElementById("cf-turnstile-script")) {
+      const script = document.createElement("script");
+      script.id = "cf-turnstile-script";
+      script.src = "https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit";
+      script.async = true;
+      const nonce = getPageNonce();
+      if (nonce) script.nonce = nonce;
+      script.onload = renderWidget;
+      document.body.appendChild(script);
+    } else {
+      const existing = document.getElementById("cf-turnstile-script");
+      existing?.addEventListener("load", renderWidget);
+    }
+
+    return () => {
+      cancelled = true;
+      if (turnstileWidgetIdRef.current !== null && (window as any).turnstile) {
+        try {
+          (window as any).turnstile.remove(turnstileWidgetIdRef.current);
+        } catch {}
+        turnstileWidgetIdRef.current = null;
+      }
+    };
+  }, [phase]);
+
   function loadCashfreeSDK(): Promise<any> {
     return new Promise((resolve, reject) => {
       if ((window as any).Cashfree) {
@@ -85,6 +142,8 @@ export default function Checkout() {
       script.id = "cashfree-sdk-v3";
       script.src = "https://sdk.cashfree.com/js/v3/cashfree.js";
       script.async = true;
+      const nonce = getPageNonce();
+      if (nonce) script.nonce = nonce;
       script.onload = () => resolve((window as any).Cashfree);
       script.onerror = () => reject(new Error("Unable to load Cashfree checkout SDK."));
       document.body.appendChild(script);
@@ -145,6 +204,11 @@ export default function Checkout() {
       return;
     }
 
+    if (TURNSTILE_SITE_KEY && !turnstileToken) {
+      setCashfreeError("Please complete the human verification check below first.");
+      return;
+    }
+
     setError("");
     setCashfreeError("");
     setCashfreeLoading(true);
@@ -157,16 +221,26 @@ export default function Checkout() {
         body: JSON.stringify({
           customer: activeForm,
           items,
+          ...(turnstileToken ? { turnstileToken } : {}),
         }),
       });
 
       const data = await res.json();
       if (!res.ok || !data.success || !data.paymentSessionId) {
+        if (turnstileWidgetIdRef.current !== null && (window as any).turnstile) {
+          try {
+            (window as any).turnstile.reset(turnstileWidgetIdRef.current);
+          } catch {}
+          setTurnstileToken("");
+        }
         throw new Error(data.error || "Could not start Cashfree payment session. Please try again.");
       }
 
       pendingOrderIdRef.current = data.orderId;
       setLastCashfreeOrderId(data.orderId);
+      if (typeof data.trackingToken === "string") {
+        setTrackingToken(data.trackingToken);
+      }
 
       // 2. Load Cashfree JS SDK
       const CashfreeConstructor = await loadCashfreeSDK();
@@ -488,6 +562,12 @@ export default function Checkout() {
                       </button>
                     )}
 
+                    {TURNSTILE_SITE_KEY && (
+                      <div className="flex justify-center pt-1">
+                        <div ref={turnstileContainerRef} />
+                      </div>
+                    )}
+
                     {/* Primary Minimalist Button */}
                     <button
                       type="button"
@@ -621,7 +701,11 @@ export default function Checkout() {
 
             <div className="mt-6 flex flex-col sm:flex-row items-center justify-center gap-3 w-full">
               <Link
-                href={`/track?id=${encodeURIComponent(displayId)}`}
+                href={
+                  trackingToken
+                    ? `/track?id=${encodeURIComponent(displayId)}&token=${encodeURIComponent(trackingToken)}`
+                    : `/track?id=${encodeURIComponent(displayId)}`
+                }
                 className="flex items-center justify-center gap-2 w-full sm:w-auto rounded-full border border-[#8a614830] bg-[#fffaf3] px-6 py-3 text-xs sm:text-sm font-semibold text-clay hover:bg-[#8a614815] transition shadow-2xs"
               >
                 <svg className="h-4 w-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
@@ -640,7 +724,6 @@ export default function Checkout() {
           </div>
         )}
       </main>
-      <Script src="https://sdk.cashfree.com/js/v3/cashfree.js" id="cashfree-sdk-v3" strategy="afterInteractive" />
     </>
   );
 }
